@@ -1,5 +1,5 @@
 """
-NHL PARIS v5 : combiné à la cote demandée, suivi de mes paris corrigé à la fin des matchs
+NHL PARIS v6 : face à face, combiné à la cote demandée, suivi de mes paris
 -----------------------------------------------------
 Installation : pip install streamlit pandas requests anthropic
 Lancement    : streamlit run nhl_paris.py
@@ -227,6 +227,12 @@ def api_log(pid):
     return fetch(f"/player/{pid}/game-log/now").get("gameLog", [])
 
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def api_log_saison(pid, saison):
+    # saison passée : ne bouge plus, gardée 24 h
+    return fetch(f"/player/{pid}/game-log/{saison}/2").get("gameLog", [])
+
+
 def fetch(path, essais=4):
     # L'API répond 429 quand on va trop vite : on attend le délai demandé puis on réessaie.
     for essai in range(essais):
@@ -317,6 +323,52 @@ def load_players(teams: tuple, top_k: int):
         logs = list(ex.map(fetch_log, [r["id"] for r in rows]))
     manquants = sum(lg is None for lg in logs)
     return rows, {r["id"]: lg or [] for r, lg in zip(rows, logs)}, manquants
+
+
+# ----------------------------------------------------------------------------
+# Face à face : les matchs d'un joueur contre un adversaire précis
+# ----------------------------------------------------------------------------
+H2H_MAX = 10
+H2H_SAISONS_PASSEES = 3
+ALIAS = {"UTA": {"UTA", "ARI"}}  # Utah a repris l'équipe de l'Arizona
+
+
+def saison_de(d):
+    y = d.year if d.month >= 9 else d.year - 1
+    return y * 10000 + y + 1
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def h2h_passe(pid, opp, saison, deja):
+    """Matchs contre opp sur les saisons précédentes, jusqu'à avoir H2H_MAX en tout. None si l'API a échoué."""
+    vs, out = ALIAS.get(opp, {opp}), []
+    for k in range(1, H2H_SAISONS_PASSEES + 1):
+        if deja + len(out) >= H2H_MAX:
+            break
+        y = saison // 10000 - k
+        try:
+            lg = api_log_saison(pid, y * 10000 + y + 1)
+        except Exception:
+            return None
+        out += [x for x in lg if x.get("opponentAbbrev") in vs]
+    return out
+
+
+def load_h2h(joueurs, logs, saison):
+    """joueurs : liste de (row, adversaire). Renvoie {id: matchs contre l'adversaire, du plus récent au plus ancien}."""
+    actuels = {
+        r["id"]: [x for x in logs.get(r["id"], []) if x.get("opponentAbbrev") in ALIAS.get(opp, {opp})]
+        for r, opp in joueurs
+    }
+    with ThreadPoolExecutor(4) as ex:
+        passes = list(ex.map(lambda j: h2h_passe(j[0]["id"], j[1], saison, len(actuels[j[0]["id"]])), joueurs))
+    res, manquants = {}, 0
+    for (r, _), passe in zip(joueurs, passes):
+        manquants += passe is None
+        tous = actuels[r["id"]] + (passe or [])
+        tous.sort(key=lambda x: x.get("gameDate", ""), reverse=True)
+        res[r["id"]] = tous[:H2H_MAX]
+    return res, manquants
 
 
 # ----------------------------------------------------------------------------
@@ -654,7 +706,7 @@ def game_card(g):
     )
 
 
-def player_card(r, s, cfg, tag, fav, rank=None):
+def player_card(r, s, cfg, tag, fav, rank=None, note=None):
     pct = s["pct"]
     medal = ({1: "🥇", 2: "🥈", 3: "🥉"}.get(rank, f"{rank}.") + " ") if rank else ""
     star = " ⭐" if fav else ""
@@ -677,7 +729,7 @@ def player_card(r, s, cfg, tag, fav, rank=None):
         f'<div class="name">{medal}{esc(r["Joueur"])}{star}</div>{sous}</div></div>'
         f'<div class="big">{big}<small>{bigsub}</small></div></div>'
         f'<div class="form">{form}</div>'
-        f'<div class="muted">{pct:.0f}% · {esc(line)} · {esc(saison)}</div></div>',
+        f'<div class="muted">{pct:.0f}% · {esc(line)} · {esc(note or saison)}</div></div>',
         unsafe_allow_html=True,
     )
 
@@ -983,6 +1035,75 @@ def mes_paris_page():
                 st.error("Ce fichier n'est pas une sauvegarde valide.")
 
 
+def face_a_face_page(rows, logs, games):
+    section(
+        "🆚 Face à face",
+        "Ce que chaque joueur a fait uniquement contre l'équipe d'en face, sur leurs dernières rencontres.",
+    )
+    if not games:
+        st.info("Aucun match ce jour-là. Change le jour dans ⚙️ Réglages.")
+        return
+    noms = [f'{g["awayTeam"]["abbrev"]} @ {g["homeTeam"]["abbrev"]}' for g in games]
+    choix = st.selectbox("Match", noms)
+    a, h = choix.split(" @ ")
+    c1, c2 = st.columns(2)
+    with c1:
+        n = int(nav(["5", "10"], "h2h_n", default="10"))
+    with c2:
+        poste = st.selectbox("Poste", ["Tous", "Attaquants", "Défenseurs"], key="h2h_poste", label_visibility="collapsed")
+    cat = nav(list(CATS), "cat_h2h")
+    cfg = CATS[cat]
+
+    joueurs = [(r, h if r["Équipe"] == a else a) for r in rows if r["Équipe"] in (a, h)]
+    if poste == "Attaquants":
+        joueurs = [j for j in joueurs if j[0]["Pos"] in ("C", "L", "R")]
+    elif poste == "Défenseurs":
+        joueurs = [j for j in joueurs if j[0]["Pos"] == "D"]
+    with st.spinner("Recherche des anciens face-à-face (un peu long la première fois)…"):
+        h2h, manquants = load_h2h(joueurs, logs, saison_de(jour))
+    if manquants:
+        h2h_passe.clear()
+        st.warning(f"L'API NHL n'a pas tout envoyé ({manquants} joueurs incomplets). Recharge dans une minute.")
+
+    debut = saison_de(jour) // 10000 - H2H_SAISONS_PASSEES
+    for team, opp in ((a, h), (h, a)):
+        st.markdown(
+            f'<div class="vs" style="font-size:1.05rem;margin:22px 0 8px"><img src="{logo_url(esc(team))}" alt="" '
+            f'style="width:34px;height:34px"> <b>{esc(team)}</b>&nbsp;contre <img src="{logo_url(esc(opp))}" alt="" '
+            f'style="width:34px;height:34px"> <b>{esc(opp)}</b></div>',
+            unsafe_allow_html=True,
+        )
+        items, jamais = [], 0
+        for r, _ in joueurs:
+            if r["Équipe"] != team:
+                continue
+            s = stats_for(h2h.get(r["id"], []), cfg, n)
+            if s["k"]:
+                items.append((r, s))
+            else:
+                jamais += 1
+        items.sort(key=lambda it: (it[1]["avg"], it[1]["pct"]), reverse=True)
+        if not items:
+            st.info(f"Aucun joueur de {team} n'a affronté {opp} depuis {debut}.")
+            continue
+        for i, (r, s) in enumerate(items, start=1):
+            moy_saison = r[cfg["season"]] / max(r["GP"], 1)
+            unite = "tirs" if cfg["key"] == "shots" else cfg["unit"]
+            fleche = "🔺" if s["avg"] > moy_saison * 1.15 else ("🔻" if s["avg"] < moy_saison * 0.85 else "＝")
+            dernier = h2h[r["id"]][0].get("gameDate", "")[:4]
+            note = (
+                f"{s['avg']:.2f} {unite}/match contre {opp} {fleche} "
+                f"(saison : {moy_saison:.2f}) · dernier face-à-face : {dernier}"
+            )
+            player_card(r, s, cfg, "", False, rank=i, note=note)
+        if jamais:
+            st.caption(f"{jamais} joueur(s) de {team} n'ont pas affronté {opp} depuis {debut}.")
+    st.caption(
+        f"Saison régulière uniquement, saison en cours et les {H2H_SAISONS_PASSEES} d'avant. "
+        "Chaque barre est un face-à-face (le plus récent à droite). Peu de matchs = à prendre avec prudence."
+    )
+
+
 def combo_card(legs):
     prob = math.prod(r["p_point"] / 100 for r in legs)
     lines = "".join(leg_html(r, "1+ point", r["p_point"]) for r in legs)
@@ -1111,7 +1232,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-page = nav(["🏠 Matchs", "🔥 Joueurs", "🎯 Paris", "🎰 Combiné", "📒 Mes paris", "⭐ Favoris"], "page")
+page = nav(["🏠 Matchs", "🔥 Joueurs", "🆚 Face à face", "🎯 Paris", "🎰 Combiné", "📒 Mes paris", "⭐ Favoris"], "page")
 
 if toutes:
     standings = safe_api("/standings/now", {}).get("standings", [])
@@ -1153,6 +1274,10 @@ if manquants or not rows:
     load_players.clear()  # ne pas garder un chargement incomplet en mémoire
     st.warning(f"L'API NHL n'a pas tout envoyé ({manquants} joueurs manquants). Recharge la page dans une minute.")
 favs = load_favs()
+
+if page == "🆚 Face à face":
+    face_a_face_page(rows, logs, games)
+    st.stop()
 
 # ----------------------------------------------------------------------------
 # Page : Joueurs
