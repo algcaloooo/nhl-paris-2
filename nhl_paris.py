@@ -1,5 +1,5 @@
 """
-NHL PARIS v4 : design aux couleurs des équipes, combiné à la cote demandée
+NHL PARIS v5 : combiné à la cote demandée, suivi de mes paris corrigé à la fin des matchs
 -----------------------------------------------------
 Installation : pip install streamlit pandas requests anthropic
 Lancement    : streamlit run nhl_paris.py
@@ -12,6 +12,7 @@ import math
 import os
 import random
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -24,7 +25,10 @@ BASE = "https://api-web.nhle.com/v1"
 PARIS = ZoneInfo("Europe/Paris")
 NY = ZoneInfo("America/New_York")
 FAV_FILE = "favoris_nhl.json"
+BETS_FILE = "paris_nhl.json"
+WINAMAX_URL = "https://www.winamax.fr/paris-sportifs"
 CACHE_TTL = 600  # 10 min
+MARGE_DEFAUT = 0.08  # marge bookmaker utilisée pour estimer une cote
 
 W_L5, W_L10, W_L15, W_SAISON = 0.20, 0.30, 0.20, 0.30
 
@@ -193,6 +197,9 @@ CSS = """
 .total div{flex:1;min-width:0;background:rgba(255,255,255,.07);border-radius:12px;padding:10px 6px;text-align:center;font-size:.76rem;color:var(--soft)}
 .total b{display:block;font-family:var(--disp);font-size:1.75rem;line-height:1.05;color:#fff}
 .total .ok b{color:#5ee79a}
+.total .ko b{color:#ff8a95}
+.b-win{background:rgba(61,220,132,.22);color:#5ee79a}
+.b-lose{background:rgba(217,45,63,.28);color:#ff8a95}
 @media(max-width:480px){
  .hero .t{font-size:2.6rem}.card{padding:13px}.tm{width:88px}.tm img{width:70px;height:70px}.time,.score{font-size:2.1rem}
  .ava,.ava .ph{width:62px;height:62px}.ava .lg{width:30px;height:30px}.name{font-size:1.28rem}.big{font-size:2.1rem}.ring{width:68px;height:68px}.ring i{width:54px;height:54px;font-size:1.2rem}
@@ -245,6 +252,15 @@ def games_of_day(d: date):
         if day.get("date") == d.isoformat():
             return day.get("games", [])
     return []
+
+
+def game_ids(games):
+    """Équipe -> identifiant du match (sert à retrouver le résultat plus tard)."""
+    m = {}
+    for g in games:
+        m[g["awayTeam"]["abbrev"]] = g["id"]
+        m[g["homeTeam"]["abbrev"]] = g["id"]
+    return m
 
 
 def games_map(games):
@@ -440,6 +456,127 @@ def save_favs(favs):
             json.dump(favs, f, ensure_ascii=False)
     except Exception:
         pass
+
+
+# ----------------------------------------------------------------------------
+# Mes paris : enregistrement et correction automatique à la fin des matchs
+# ----------------------------------------------------------------------------
+ICONES = {"gagné": "✅", "perdu": "❌", "annulé": "↩️", "en cours": "⏳"}
+
+
+def load_bets():
+    try:
+        with open(BETS_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return []
+
+
+def save_bets(bets):
+    try:
+        with open(BETS_FILE, "w", encoding="utf-8") as f:
+            json.dump(bets, f, ensure_ascii=False, indent=1)
+    except Exception:
+        st.error("Impossible d'enregistrer le fichier des paris.")
+
+
+def make_leg(r, kind, p, cote=None):
+    """Une sélection d'un pari, au format enregistré dans le fichier."""
+    return {
+        "id": int(r["id"]),
+        "Joueur": str(r["Joueur"]),
+        "Équipe": str(r["Équipe"]),
+        "Adv": str(r["Adv"]),
+        "home": bool(r["home"]),
+        "Photo": str(r["Photo"]),
+        "game_id": int(r["game_id"]),
+        "kind": kind,
+        "p": float(p),
+        "cote": float(cote) if cote else round((1 - MARGE_DEFAUT) / max(float(p), 0.01), 2),
+        "statut": "en cours",
+        "detail": "",
+    }
+
+
+def add_bet(legs, mise, cote):
+    bets = load_bets()
+    sig = sorted((l["id"], l["kind"]) for l in legs)
+    for b in bets:
+        if b["statut"] == "en cours" and sorted((l["id"], l["kind"]) for l in b["legs"]) == sig:
+            return False  # déjà enregistré
+    bets.append(
+        {
+            "id": uuid.uuid4().hex[:10],
+            "cree": datetime.now(PARIS).strftime("%d/%m %H:%M"),
+            "mise": float(mise),
+            "cote": float(cote),
+            "legs": legs,
+            "statut": "en cours",
+            "gain": 0.0,
+        }
+    )
+    save_bets(bets)
+    return True
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def boxscore(gid):
+    return fetch(f"/gamecenter/{gid}/boxscore")
+
+
+def settle_leg(leg):
+    """Regarde la feuille de match. Renvoie True si le statut a changé."""
+    if leg["statut"] != "en cours":
+        return False
+    try:
+        b = boxscore(leg["game_id"])
+    except Exception:
+        return False
+    if b.get("gameScheduleState") in ("PPD", "CNCL"):
+        leg["statut"], leg["detail"] = "annulé", "match reporté"
+        return True
+    if b.get("gameState") not in ("OFF", "FINAL"):
+        return False
+    joueur = None
+    for side in ("awayTeam", "homeTeam"):
+        for grp in ("forwards", "defense"):
+            for p in b.get("playerByGameStats", {}).get(side, {}).get(grp, []):
+                if p.get("playerId") == leg["id"]:
+                    joueur = p
+    if joueur is None:
+        leg["statut"], leg["detail"] = "annulé", "n'a pas joué"
+        return True
+    g, a, sog = joueur.get("goals", 0), joueur.get("assists", 0), joueur.get("sog", 0)
+    ok = {"but": g >= 1, "passe": a >= 1, "point": g + a >= 1, "tirs": sog >= 3}[leg["kind"]]
+    leg["statut"] = "gagné" if ok else "perdu"
+    leg["detail"] = f"{g} but · {a} passe · {sog} tirs"
+    return True
+
+
+def settle_bet(b):
+    statuts = [l["statut"] for l in b["legs"]]
+    if "perdu" in statuts:
+        b["statut"], b["gain"] = "perdu", 0.0
+    elif "en cours" in statuts:
+        b["statut"], b["gain"] = "en cours", 0.0
+    elif all(s == "annulé" for s in statuts):
+        b["statut"], b["gain"] = "remboursé", b["mise"]
+    else:
+        # une sélection annulée compte comme une cote de 1 (estimation)
+        div = math.prod(l["cote"] for l in b["legs"] if l["statut"] == "annulé")
+        b["statut"], b["gain"] = "gagné", round(b["mise"] * b["cote"] / div, 2)
+
+
+def settle_all(bets):
+    change = False
+    for b in bets:
+        if b["statut"] == "en cours":
+            avant = [l["statut"] for l in b["legs"]]
+            for leg in b["legs"]:
+                settle_leg(leg)
+            settle_bet(b)
+            change |= avant != [l["statut"] for l in b["legs"]]
+    return change
 
 
 # ----------------------------------------------------------------------------
@@ -719,16 +856,9 @@ def combo_page(proj, games):
         )
         # la clé change avec les joueurs : une cote saisie ne reste pas sur un autre combiné
         ident = "_".join(f'{c["r"]["id"]}{c["kind"]}' for c in legs)
-        vraie = st.number_input(
-            "Vraie cote totale sur Winamax (pour vérifier)", min_value=1.01, max_value=100000.0, value=None,
-            step=0.5, placeholder=f"ex. {cote:.2f}", key=f"vraie_{i}_{ident}",
+        bet_actions(
+            [make_leg(c["r"], c["kind"], c["p"], c["cote"]) for c in legs], f"combo_{i}_{ident}", prob, cote, mise
         )
-        if vraie:
-            gain = f"Gain si ça passe : {mise * vraie:.2f} €."
-            if prob * vraie > 1:
-                st.success(f"{gain} La cote est au-dessus de la cote juste ({1 / prob:.2f}) : elle paye le risque.")
-            else:
-                st.warning(f"{gain} La cote est sous la cote juste ({1 / prob:.2f}) : elle ne paye pas assez le risque.")
 
     if st.button("🎲 Proposer d'autres joueurs"):
         st.session_state["combo_exclus"] = exclus | {c["r"]["id"] for _, legs in options for c in legs}
@@ -737,6 +867,120 @@ def combo_page(proj, games):
         "Les cotes affichées sont estimées à partir des stats : l'appli n'a pas accès aux cotes Winamax. "
         "Vérifie-les avant de jouer. Les % sont des estimations, pas une garantie : ne mise que ce que tu peux perdre."
     )
+
+
+def bet_actions(legs, key, prob, cote_defaut, mise_defaut):
+    """Sous chaque pari : liste à recopier sur Winamax, vérif de la cote, bouton pour l'enregistrer."""
+    with st.expander("🛒 Jouer ce pari sur Winamax et le suivre"):
+        st.markdown(
+            "Winamax ne laisse pas les autres applis remplir ton panier. "
+            "Copie la liste (bouton en haut à droite du cadre), ouvre Winamax et ajoute ces paris :"
+        )
+        st.code(
+            "\n".join(f'{l["Joueur"]} ({l["Équipe"]} - {l["Adv"]}) : {SLOT[l["kind"]][1][2:]}' for l in legs),
+            language=None,
+        )
+        st.link_button("Ouvrir Winamax ↗", WINAMAX_URL)
+        st.markdown("**Une fois le pari fait**, note la vraie cote et ta mise pour le suivre dans 📒 Mes paris :")
+        c1, c2 = st.columns(2)
+        cote = c1.number_input(
+            "Cote Winamax", min_value=1.01, max_value=100000.0, value=float(max(round(cote_defaut, 2), 1.01)),
+            step=0.05, format="%.2f", key=f"bc_{key}",
+        )
+        mise = c2.number_input("Mise (€)", min_value=0.1, max_value=10000.0, value=float(mise_defaut), step=1.0, key=f"bm_{key}")
+        if prob * cote > 1:
+            st.success(f"Cote au-dessus de la cote juste ({1 / prob:.2f}) : elle paye le risque. Gain si ça passe : {mise * cote:.2f} €.")
+        else:
+            st.warning(f"Cote sous la cote juste ({1 / prob:.2f}) : elle paye peu pour le risque. Gain si ça passe : {mise * cote:.2f} €.")
+        if st.button("📒 J'ai joué ce pari : l'enregistrer", key=f"bs_{key}", type="primary"):
+            if add_bet(legs, mise, cote):
+                st.success("Enregistré ! Il sera corrigé tout seul à la fin des matchs, dans 📒 Mes paris.")
+            else:
+                st.info("Ce pari est déjà dans 📒 Mes paris.")
+
+
+def mes_paris_page():
+    section("📒 Mes paris", "Corrigés tout seuls quand les matchs sont finis.")
+    bets = load_bets()
+    if any(b["statut"] == "en cours" for b in bets):
+        with st.spinner("Vérification des résultats…"):
+            if settle_all(bets):
+                save_bets(bets)
+
+    if not bets:
+        st.info("Aucun pari enregistré. Dans 🎰 Combiné ou 🎯 Paris, ouvre « 🛒 Jouer ce pari » puis « J'ai joué ce pari ».")
+    else:
+        finis = [b for b in bets if b["statut"] != "en cours"]
+        en_cours = [b for b in bets if b["statut"] == "en cours"]
+        mises = sum(b["mise"] for b in finis)
+        gains = sum(b["gain"] for b in finis)
+        bilan = gains - mises
+        gagnes = sum(b["statut"] == "gagné" for b in finis)
+        st.markdown(
+            f'<div class="total"><div><b>{len(en_cours)}</b>en cours ({sum(b["mise"] for b in en_cours):.0f} € misés)</div>'
+            f'<div><b>{gagnes}/{len(finis)}</b>paris gagnés</div>'
+            f'<div class="{"ok" if bilan >= 0 else "ko"}"><b>{bilan:+.2f} €</b>bilan des paris finis</div></div>',
+            unsafe_allow_html=True,
+        )
+        filtre = st.radio("Afficher", ["En cours", "Terminés", "Tous"], horizontal=True, label_visibility="collapsed")
+        liste = {"En cours": en_cours, "Terminés": finis, "Tous": bets}[filtre]
+        if not liste:
+            st.info("Rien ici pour l'instant.")
+        badges = {
+            "en cours": '<span class="badge b-fut">⏳ En cours</span>',
+            "gagné": '<span class="badge b-win">✅ Gagné</span>',
+            "perdu": '<span class="badge b-lose">❌ Perdu</span>',
+            "remboursé": '<span class="badge b-end">↩️ Remboursé</span>',
+        }
+        for b in reversed(liste):
+            lignes = "".join(
+                leg_html(
+                    l, f'{SLOT[l["kind"]][1]} · {ICONES[l["statut"]]} {l["detail"]}'.rstrip(), l["p"] * 100, l["cote"]
+                )
+                for l in b["legs"]
+            )
+            if b["statut"] == "gagné":
+                fin = f'<div class="ok"><b>+{b["gain"] - b["mise"]:.2f} €</b>gagné ({b["gain"]:.2f} € reçus)</div>'
+            elif b["statut"] == "perdu":
+                fin = f'<div class="ko"><b>-{b["mise"]:.2f} €</b>perdu</div>'
+            elif b["statut"] == "remboursé":
+                fin = f'<div><b>{b["mise"]:.2f} €</b>remboursés</div>'
+            else:
+                fin = f'<div><b>{b["mise"] * b["cote"]:.2f} €</b>si ça passe</div>'
+            st.markdown(
+                f'<div class="card combo"><div class="row"><span class="muted">Joué le {esc(b["cree"])} · '
+                f'{len(b["legs"])} sélection(s)</span>{badges.get(b["statut"], "")}</div>{lignes}'
+                f'<div class="total"><div><b>{b["mise"]:.2f} €</b>mise</div><div><b>{b["cote"]:.2f}</b>cote</div>{fin}</div></div>',
+                unsafe_allow_html=True,
+            )
+            if st.button("🗑️ Supprimer ce pari", key=f'del_{b["id"]}'):
+                save_bets([x for x in load_bets() if x["id"] != b["id"]])
+                st.rerun()
+        if any(l["statut"] == "annulé" for b in bets for l in b["legs"]):
+            st.caption("↩️ Joueur absent ou match reporté : Winamax compte en général la sélection à cote 1. Vérifie le gain sur Winamax.")
+
+    with st.expander("💾 Sauvegarde"):
+        st.caption(
+            "Sur un hébergement gratuit (Streamlit Cloud), le fichier des paris peut être effacé quand l'appli redémarre. "
+            "Télécharge une sauvegarde de temps en temps."
+        )
+        st.download_button(
+            "Télécharger mes paris", json.dumps(load_bets(), ensure_ascii=False, indent=1), "paris_nhl.json", "application/json"
+        )
+        f = st.file_uploader("Restaurer une sauvegarde", type="json")
+        if f is not None:
+            try:
+                nouveaux = json.load(f)
+                actuels = load_bets()
+                ids = {b["id"] for b in actuels}
+                ajout = [b for b in nouveaux if isinstance(b, dict) and "legs" in b and b.get("id") not in ids]
+                if ajout:
+                    save_bets(actuels + ajout)
+                    st.success(f"{len(ajout)} pari(s) restauré(s). Recharge la page pour les voir.")
+                else:
+                    st.info("Tous les paris de ce fichier sont déjà là.")
+            except Exception:
+                st.error("Ce fichier n'est pas une sauvegarde valide.")
 
 
 def combo_card(legs):
@@ -760,7 +1004,7 @@ def ticket_builder(proj, games):
     base = st.selectbox("Pour chaque match :", names[:-1], index=0)
     par_match = st.checkbox("Choisir un type de pari différent pour chaque match")
 
-    all_legs = []
+    all_legs, ticket_legs = [], []
     for g in games:
         a, h = g["awayTeam"]["abbrev"], g["homeTeam"]["abbrev"]
         gid = f"{a}{h}"
@@ -792,6 +1036,7 @@ def ticket_builder(proj, games):
         for kind, r in chosen:
             pcol, label = SLOT[kind]
             all_legs.append(r[pcol])
+            ticket_legs.append(make_leg(r, kind, r[pcol] / 100))
             lines += leg_html(r, label, r[pcol])
         st.markdown(
             f'<div class="card"><div class="muted">{esc(a)} @ {esc(h)}</div>{lines}</div>', unsafe_allow_html=True
@@ -830,6 +1075,9 @@ def ticket_builder(proj, games):
         "Plus il y a de paris, plus la cote monte mais plus la chance de réussite baisse. "
         "Deux joueurs d'un même match sont liés, donc la vraie proba peut différer."
     )
+    cote_est = cote_w if cote_w > 1 else math.prod(l["cote"] for l in ticket_legs)
+    ident = "_".join(f'{l["id"]}{l["kind"]}' for l in ticket_legs)
+    bet_actions(ticket_legs, f"ticket_{ident}", prob, cote_est, mise)
 
 
 # ----------------------------------------------------------------------------
@@ -863,7 +1111,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-page = nav(["🏠 Matchs", "🔥 Joueurs", "🎯 Paris", "🎰 Combiné", "⭐ Favoris"], "page")
+page = nav(["🏠 Matchs", "🔥 Joueurs", "🎯 Paris", "🎰 Combiné", "📒 Mes paris", "⭐ Favoris"], "page")
 
 if toutes:
     standings = safe_api("/standings/now", {}).get("standings", [])
@@ -890,6 +1138,10 @@ if page == "🏠 Matchs":
         game_card(g)
     if games:
         st.caption("Va dans 🔥 Joueurs pour voir qui est en forme, 🎯 Paris pour les suggestions, ou 🎰 Combiné pour demander une cote.")
+    st.stop()
+
+if page == "📒 Mes paris":
+    mes_paris_page()
     st.stop()
 
 if not teams:
@@ -970,6 +1222,7 @@ elif page in ("🎯 Paris", "🎰 Combiné"):
     if proj.empty:
         st.info("Pas assez de données pour proposer des paris sur ce jour.")
         st.stop()
+    proj["game_id"] = proj["Équipe"].map(game_ids(a_venir))
     if len(a_venir) < len(games):
         st.caption(f"{len(games) - len(a_venir)} match(s) déjà commencé(s) ou fini(s) : leurs joueurs ne sont pas proposés.")
 
@@ -1093,6 +1346,13 @@ elif page in ("🎯 Paris", "🎰 Combiné"):
                         "Un combiné multiplie aussi les risques. Les joueurs d'un même match sont corrélés, "
                         "donc la proba réelle peut différer."
                     )
+                kind_mk = {"⚽ Buteur": "but", "🎯 Passeur": "passe", "⭐ 1+ point": "point", "🔫 3+ tirs": "tirs"}[mk]
+                exp_legs = [
+                    make_leg(d.loc[i], kind_mk, avec_cote.loc[i, "Proba %"] / 100, avec_cote.loc[i, "Cote Winamax"])
+                    for i in avec_cote.index
+                ]
+                ident = "_".join(str(l["id"]) for l in exp_legs)
+                bet_actions(exp_legs, f"exp_{mk}_{ident}", proba_t, cote_t, 10.0)
 
     st.caption(
         "Outil statistique, pas une garantie : les bookmakers prennent une marge et le hockey est très aléatoire. "
