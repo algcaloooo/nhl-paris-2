@@ -44,7 +44,6 @@ MARKETS = {
     "⚽ Buteur": ("p_but", "f_but", 15),
     "🎯 Passeur": ("p_passe", "f_passe", 25),
     "⭐ 1+ point": ("p_point", "f_point", 35),
-    "🔫 3+ tirs": ("p_tirs", "f_tirs", 50),
 }
 
 # paris de l'IA : (titre, marché affiché, colonne proba, type, couleur, colonnes de tri)
@@ -52,7 +51,6 @@ PICK_DEFS = [
     ("🛡️ Le plus sûr", "1+ point", "p_point", "point", "#22c55e", ["p_point"]),
     ("⚽ Buteur du soir", "Buteur", "p_but", "but", "#f59e0b", ["p_but"]),
     ("🎯 Passeur du soir", "Passeur", "p_passe", "passe", "#38bdf8", ["p_passe"]),
-    ("🔫 Machine à tirs", "3+ tirs", "p_tirs", "tirs", "#a78bfa", ["p_tirs"]),
     ("🔥 Joueur en feu", "1+ point", "p_point", "point", "#ef4444", ["f_point", "p_point"]),
     ("🚀 Pari osé", "Buteur", "p_but", "but", "#e879f9", ["f_but", "p_but"]),
 ]
@@ -66,7 +64,7 @@ TEMPLATES = {
     "2 passeurs": ["passe", "passe"],
     "1 buteur + 1 passeur": ["but", "passe"],
     "2 buteurs + 1 passeur": ["but", "but", "passe"],
-    "1 buteur + 1 tireur (3+ tirs)": ["but", "tirs"],
+    "1 buteur + 1 joueur à 1+ point": ["but", "point"],
     "1 joueur à 1+ point": ["point"],
     "Aucun pari sur ce match": [],
 }
@@ -74,7 +72,7 @@ SLOT = {
     "but": ("p_but", "⚽ Buteur"),
     "passe": ("p_passe", "🎯 Passeur"),
     "point": ("p_point", "⭐ 1+ point"),
-    "tirs": ("p_tirs", "🔫 3+ tirs"),
+    "tirs": ("p_tirs", "🔫 3+ tirs"),  # plus proposé (pas sur Winamax), gardé pour les anciens paris enregistrés
 }
 
 st.set_page_config(page_title="NHL Paris", page_icon="🏒", layout="centered", initial_sidebar_state="collapsed")
@@ -861,7 +859,7 @@ def combo_page(proj, games):
     n_txt = c2.selectbox("Nombre de joueurs", ["L'appli choisit", "2", "3", "4", "5", "6", "7", "8"])
 
     with st.expander("Plus d'options"):
-        noms = {"but": "⚽ Buteur", "passe": "🎯 Passeur", "point": "⭐ 1+ point", "tirs": "🔫 3+ tirs"}
+        noms = {"but": "⚽ Buteur", "passe": "🎯 Passeur", "point": "⭐ 1+ point"}
         kinds = st.multiselect("Types de paris autorisés", list(noms), default=list(noms), format_func=noms.get)
         max_match = st.selectbox(
             "Joueurs maximum par match", [1, 2, 3], index=0 if len(games) >= 4 else 1,
@@ -1382,7 +1380,7 @@ elif page in ("🎯 Paris", "🎰 Combiné"):
                     top = (
                         proj.sort_values("p_but", ascending=False)
                         .head(25)
-                        .drop(columns=["id", "Photo", "home", "ga_avg", "Adv"])
+                        .drop(columns=["id", "Photo", "home", "ga_avg", "Adv", "game_id", "p_tirs", "f_tirs", "tirs_att"])
                         .round(1)
                     )
                     msg = anthropic.Anthropic(api_key=key).messages.create(
@@ -1393,7 +1391,7 @@ elif page in ("🎯 Paris", "🎰 Combiné"):
                                 "role": "user",
                                 "content": "Voici les projections NHL du jour (p_* = probabilités en %, f_* = forme sur 5 matchs, "
                                 "ga_opp = buts encaissés par match par l'adversaire). Propose 3 à 5 paris pertinents "
-                                "(buteur, passeur, point, tirs), explique-les en une phrase, signale les risques et "
+                                "(buteur, passeur ou 1+ point uniquement), explique-les en une phrase, signale les risques et "
                                 "rappelle qu'aucun pari n'est garanti. Réponds en français.\n\n" + top.to_csv(index=False),
                             }
                         ],
@@ -1471,7 +1469,7 @@ elif page in ("🎯 Paris", "🎰 Combiné"):
                         "Un combiné multiplie aussi les risques. Les joueurs d'un même match sont corrélés, "
                         "donc la proba réelle peut différer."
                     )
-                kind_mk = {"⚽ Buteur": "but", "🎯 Passeur": "passe", "⭐ 1+ point": "point", "🔫 3+ tirs": "tirs"}[mk]
+                kind_mk = {"⚽ Buteur": "but", "🎯 Passeur": "passe", "⭐ 1+ point": "point"}[mk]
                 exp_legs = [
                     make_leg(d.loc[i], kind_mk, avec_cote.loc[i, "Proba %"] / 100, avec_cote.loc[i, "Cote Winamax"])
                     for i in avec_cote.index
