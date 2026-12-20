@@ -51,6 +51,26 @@ PICK_DEFS = [
     ("🚀 Pari osé", "Buteur", "p_but", "but", "#e879f9", ["f_but", "p_but"]),
 ]
 
+# modèles de ticket par match : liste des paris à placer
+TEMPLATES = {
+    "1 buteur": ["but"],
+    "2 buteurs": ["but", "but"],
+    "3 buteurs": ["but", "but", "but"],
+    "1 passeur": ["passe"],
+    "2 passeurs": ["passe", "passe"],
+    "1 buteur + 1 passeur": ["but", "passe"],
+    "2 buteurs + 1 passeur": ["but", "but", "passe"],
+    "1 buteur + 1 tireur (3+ tirs)": ["but", "tirs"],
+    "1 joueur à 1+ point": ["point"],
+    "Aucun pari sur ce match": [],
+}
+SLOT = {
+    "but": ("p_but", "⚽ Buteur"),
+    "passe": ("p_passe", "🎯 Passeur"),
+    "point": ("p_point", "⭐ 1+ point"),
+    "tirs": ("p_tirs", "🔫 3+ tirs"),
+}
+
 st.set_page_config(page_title="NHL Paris", page_icon="🏒", layout="centered", initial_sidebar_state="collapsed")
 
 CSS = """
@@ -444,6 +464,90 @@ def combo_card(legs):
     )
 
 
+def ticket_builder(proj, games):
+    section(
+        "🧩 Construis ton ticket par match",
+        "Choisis le type de pari (ex. 2 buteurs, 1 buteur + 1 passeur). L'IA place les meilleurs joueurs, tu peux les changer.",
+    )
+    names = list(TEMPLATES)
+    base = st.selectbox("Pour chaque match :", names[:-1], index=0)
+    par_match = st.checkbox("Choisir un type de pari différent pour chaque match")
+
+    all_legs = []
+    for g in games:
+        a, h = g["awayTeam"]["abbrev"], g["homeTeam"]["abbrev"]
+        gid = f"{a}{h}"
+        tpl = base
+        if par_match:
+            tpl = st.selectbox(f"{a} @ {h}", names, index=names.index(base), key=f"tpl_{gid}")
+        slots = TEMPLATES[tpl]
+        dm = proj[proj["Équipe"].isin([a, h])]
+        if not slots or dm.empty:
+            continue
+        st.markdown(f'<div class="muted" style="margin:10px 0 2px">{esc(a)} @ {esc(h)} · {esc(tpl)}</div>', unsafe_allow_html=True)
+        used, chosen = set(), []
+        for i, kind in enumerate(slots):
+            pcol, label = SLOT[kind]
+            cand = dm[~dm["id"].isin(used)].sort_values(pcol, ascending=False).head(8)
+            if cand.empty:
+                break
+
+            def fmt(ix, cand=cand, pcol=pcol):
+                return f'{cand.loc[ix, "Joueur"]} ({cand.loc[ix, "Équipe"]}) · {cand.loc[ix, pcol]:.0f}%'
+
+            ix = st.selectbox(
+                f"{label} n°{i + 1}", list(cand.index), format_func=fmt, key=f"slot_{gid}_{tpl}_{i}"
+            )
+            used.add(cand.loc[ix, "id"])
+            chosen.append((kind, cand.loc[ix]))
+
+        lines = ""
+        for kind, r in chosen:
+            pcol, label = SLOT[kind]
+            all_legs.append(r[pcol])
+            lines += (
+                f'<div class="leg"><span><b>{esc(r["Joueur"])}</b> <span class="muted">{esc(r["Équipe"])}</span></span>'
+                f'<span>{esc(label)} · <b>{r[pcol]:.0f}%</b></span></div>'
+            )
+        st.markdown(
+            f'<div class="card"><div class="muted">{esc(a)} @ {esc(h)}</div>{lines}</div>', unsafe_allow_html=True
+        )
+
+    if not all_legs:
+        st.info("Aucun pari dans ton ticket pour l'instant.")
+        return
+
+    prob = 1.0
+    for p in all_legs:
+        prob *= p / 100
+    c1, c2 = st.columns(2)
+    mise = c1.number_input("Mise (€)", min_value=1.0, max_value=1000.0, value=10.0, step=1.0)
+    cote_w = c2.number_input("Cote totale Winamax (optionnel)", min_value=0.0, max_value=10000.0, value=0.0, step=0.5)
+
+    extra = ""
+    if cote_w > 1:
+        ev = prob * cote_w - 1
+        verdict = "✅ Value : la cote paye plus que le risque" if ev > 0 else "❌ Cote trop basse par rapport au risque"
+        extra = (
+            f'<div class="hint">Gain potentiel <b>{mise * cote_w:.2f} €</b> pour {mise:.0f} € misés · '
+            f'gain moyen {ev * 100:+.0f}%<br>{verdict}</div>'
+        )
+    else:
+        extra = f'<div class="hint">Si Winamax paye plus de <b>{1 / prob:.2f}</b>, c\'est une value. Tape la cote pour vérifier.</div>'
+    risque = '<div class="hint">⚠️ Ticket très risqué : peu de chances de tout réussir.</div>' if prob < 0.05 else ""
+    st.markdown(
+        f'<div class="card ticket"><div class="muted">🎫 Ton ticket · {len(all_legs)} sélection(s)</div>'
+        f'<div class="row" style="margin-top:6px"><div><b style="font-size:1.1rem">Cote juste {1 / prob:.2f}</b>'
+        f'<div class="muted">Chance de tout réussir ≈ {prob * 100:.1f}%</div></div>'
+        f'<div class="big">{prob * 100:.0f}%<small>réussite</small></div></div>{extra}{risque}</div>',
+        unsafe_allow_html=True,
+    )
+    st.caption(
+        "Plus il y a de paris, plus la cote monte mais plus la chance de réussite baisse. "
+        "Deux joueurs d'un même match sont liés, donc la vraie proba peut différer."
+    )
+
+
 # ----------------------------------------------------------------------------
 # En-tête + réglages
 # ----------------------------------------------------------------------------
@@ -583,6 +687,8 @@ elif page == "🎯 Paris":
 
     st.caption("Cote juste = 100 ÷ probabilité. Si Winamax paye plus que la cote juste, c'est une « value ».")
 
+    ticket_builder(proj, games)
+
     with st.expander("🧠 Analyse rédigée par Claude"):
         if st.button("Demander à Claude"):
             try:
@@ -618,7 +724,7 @@ elif page == "🎯 Paris":
                 except Exception as e:
                     st.error(f"Erreur : {e}")
 
-    section("🧾 Compose ton ticket", "Choisis un marché, coche tes paris, tape la cote Winamax : l'appli calcule le reste.")
+    section("🧾 Mode expert : cotes Winamax par joueur", "Choisis un marché, coche tes paris, tape la cote Winamax : l'appli calcule la value.")
     mk = nav(list(MARKETS), "mk")
     pcol, fcol, pdef = MARKETS[mk]
     c1, c2 = st.columns(2)
