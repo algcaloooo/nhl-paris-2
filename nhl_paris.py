@@ -1,5 +1,5 @@
 """
-NHL PARIS v8.1 : chargement régulier, je joue ou pas, blessés, gardiens, temps de jeu, % corrigés sur les vrais résultats, face à face, combiné à la cote demandée, suivi de mes paris
+NHL PARIS v8.2 : recherche de joueur, chargement régulier, je joue ou pas, blessés, gardiens, temps de jeu, % corrigés sur les vrais résultats, face à face, combiné à la cote demandée, suivi de mes paris
 -----------------------------------------------------
 Installation : pip install streamlit pandas requests anthropic
 Lancement    : streamlit run nhl_paris.py
@@ -28,6 +28,7 @@ NY = ZoneInfo("America/New_York")
 FAV_FILE = "favoris_nhl.json"
 BETS_FILE = "paris_nhl.json"
 ESPN = "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl"  # blessés et gardiens attendus
+RECHERCHE = "https://search.d3.nhle.com/api/v1/search/player"  # recherche de joueurs de la NHL
 WINAMAX_URL = "https://www.winamax.fr/paris-sportifs"
 CACHE_TTL = 600  # 10 min
 MARGE_DEFAUT = 0.08  # marge bookmaker utilisée pour estimer une cote
@@ -1345,6 +1346,233 @@ def face_a_face_page(rows, logs, games):
     )
 
 
+# ----------------------------------------------------------------------------
+# Recherche : la fiche de n'importe quel joueur de la NHL
+# ----------------------------------------------------------------------------
+POSTES = {"C": "Centre", "L": "Ailier gauche", "R": "Ailier droit", "D": "Défenseur", "G": "Gardien"}
+
+
+def sans_accent(x):
+    return unicodedata.normalize("NFKD", x).encode("ascii", "ignore").decode().lower()
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def chercher_joueur(nom):
+    """Joueurs en activité dont le nom correspond ; sinon, les retraités."""
+    for actif in ({"active": "true"}, {}):
+        r = requests.get(RECHERCHE, params={"culture": "en-us", "limit": 100, "q": nom, **actif}, timeout=15)
+        r.raise_for_status()
+        if res := r.json():
+            # l'API ajoute des noms qui ressemblent : on garde d'abord ceux qui contiennent tout ce qui est tapé
+            exacts = [j for j in res if all(mot in sans_accent(j["name"]) for mot in sans_accent(nom).split())]
+            return exacts or res[:20]
+    return []
+
+
+def tuiles(valeurs):
+    st.markdown(
+        '<div class="total" style="margin:0 0 12px">' + "".join(f"<div><b>{esc(v)}</b>{esc(n)}</div>" for v, n in valeurs) + "</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def saison_txt(s):
+    return f"{str(s)[:4]}-{str(s)[6:]}" if s else ""
+
+
+def jour_txt(iso):
+    return f"{iso[8:10]}/{iso[5:7]}/{iso[2:4]}"
+
+
+def barres(dots):
+    return '<div class="form">' + "".join(f'<i class="{"on" if d else ""}"></i>' for d in dots) + "</div>"
+
+
+def par_saison(totaux, gardien):
+    """Une ligne par saison NHL (saison régulière), même si le joueur a changé d'équipe en cours de route."""
+    saisons = {}
+    for x in totaux:
+        if x.get("leagueAbbrev") == "NHL" and x.get("gameTypeId") == 2:
+            saisons.setdefault(x["season"], []).append(x)
+    out = []
+    for s in sorted(saisons, reverse=True):
+        xs = saisons[s]
+
+        def tot(k):
+            return sum(x.get(k) or 0 for x in xs)
+
+        ligne = {
+            "Saison": saison_txt(s),
+            "Équipe": " / ".join(x.get("teamCommonName", {}).get("default", "?") for x in xs),
+            "Matchs": tot("gamesPlayed"),
+        }
+        if gardien:
+            tirs = tot("shotsAgainst")
+            ligne |= {
+                "Victoires": tot("wins"),
+                "% arrêts": round(100 * (1 - tot("goalsAgainst") / tirs), 1) if tirs else None,
+                "Blanchissages": tot("shutouts"),
+            }
+        else:
+            ligne |= {
+                "Buts": tot("goals"),
+                "Passes": tot("assists"),
+                "Points": tot("points"),
+                "Points/match": round(tot("points") / max(tot("gamesPlayed"), 1), 2),
+                "Tirs": tot("shots"),
+            }
+        out.append(ligne)
+    return out
+
+
+def recherche_page():
+    section("🔎 Recherche", "Tape le nom d'un joueur NHL, même s'il ne joue pas ce soir, puis valide.")
+    nom = st.text_input("Nom du joueur", placeholder="Exemple : McDavid", key="rech_nom").strip()
+    if len(nom) < 2:
+        st.info("Écris au moins 2 lettres du nom.")
+        return
+    try:
+        res = chercher_joueur(nom)
+    except Exception:
+        st.warning("La recherche NHL ne répond pas. Réessaie dans une minute.")
+        return
+    if not res:
+        st.info(f"Aucun joueur trouvé pour « {nom} ». Vérifie l'orthographe ou tape seulement le nom de famille.")
+        return
+    j = res[0]
+    if len(res) > 1:
+        i = st.selectbox(
+            f"{len(res)} joueurs trouvés, choisis le bon",
+            range(len(res)),
+            format_func=lambda i: f'{res[i]["name"]} ({res[i].get("teamAbbrev") or res[i].get("lastTeamAbbrev") or "sans équipe"}'
+            f' · {POSTES.get(res[i].get("positionCode"), "?")})',
+            key=f"rech_choix_{nom.lower()}",
+        )
+        j = res[i]
+    try:
+        with st.spinner("Chargement du joueur…"):
+            fiche_joueur(j["name"], int(j["playerId"]))
+    except requests.RequestException:
+        st.warning("L'API NHL n'a pas envoyé la fiche de ce joueur. Réessaie dans une minute.")
+
+
+def fiche_joueur(nom, pid):
+    p = api(f"/player/{pid}/landing")
+    team, pos = p.get("currentTeamAbbrev"), p.get("position", "")
+    gardien = pos == "G"
+    vedette = p.get("featuredStats") or {}
+    saison = (vedette.get("regularSeason") or {}).get("subSeason") or {}
+    en_cours = vedette.get("season") == saison_de(today_nhl)
+    log = api(f"/player/{pid}/game-log/now").get("gameLog", []) if saison else []
+
+    infos = [POSTES.get(pos, pos)]
+    if p.get("sweaterNumber"):
+        infos.append(f'n° {p["sweaterNumber"]}')
+    if p.get("birthDate") and p.get("isActive"):
+        ne = date.fromisoformat(p["birthDate"])
+        infos.append(f"{today_nhl.year - ne.year - ((today_nhl.month, today_nhl.day) < (ne.month, ne.day))} ans")
+    if team in gmap:
+        sous = versus(team, *gmap[team], extra=" · ".join(infos))
+    else:
+        sous = f'<div class="vs">{esc(" · ".join([team or "Sans équipe"] + infos))}</div>'
+    alerte = ""
+    b = (blesses() or {}).get((team, cle_nom(nom)))
+    if b:
+        alerte = f'<div class="why">🚑 {"Incertain" if b[1] == "Day-To-Day" else "Blessé / absent"}</div>'
+    photo = avatar(p.get("headshot"), team) if team else ""
+    st.markdown(
+        f'<div class="card team" style="--t:{tcolor(team)}">{watermark(team) if team else ""}'
+        f'<div class="who">{photo}<div><div class="name">{esc(nom)}</div>{sous}</div></div>{alerte}</div>',
+        unsafe_allow_html=True,
+    )
+    if not saison:
+        st.info("Pas de statistiques récentes en NHL pour ce joueur.")
+    else:
+        section(f'Saison {saison_txt(vedette["season"])}', "" if en_cours else "Sa dernière saison jouée : il n'a pas de match cette saison.")
+        gp = saison.get("gamesPlayed", 0)
+        if gardien:
+            tuiles([
+                (gp, "matchs"),
+                (saison.get("wins", 0), "victoires"),
+                (f'{100 * saison.get("savePctg", 0):.1f}%', "arrêts"),
+                (f'{saison.get("goalsAgainstAvg", 0):.2f}', "buts pris/match"),
+            ])
+        else:
+            tuiles([(gp, "matchs"), (saison.get("goals", 0), "buts"), (saison.get("assists", 0), "passes"), (saison.get("points", 0), "points")])
+            tuiles([
+                (f'{saison.get("points", 0) / max(gp, 1):.2f}', "pts/match"),
+                (f'{saison.get("shots", 0) / max(gp, 1):.1f}', "tirs/match"),
+                (f"{minutes(log):.1f}", "min/match"),
+                (saison.get("powerPlayPoints", 0), "pts en sup."),
+            ])
+
+    if log:
+        section("Ses derniers matchs")
+        n = int(nav(["5", "10", "20"], "rech_n", default="10"))
+        w = log[:n]
+        if gardien:
+            v = sum(x.get("decision") == "W" for x in w)
+            st.markdown(
+                f'<div class="card">{barres([x.get("decision") == "W" for x in w][::-1])}'
+                f'<div class="muted">{v} victoires sur les {len(w)} derniers matchs (le plus récent à droite)</div></div>',
+                unsafe_allow_html=True,
+            )
+        else:
+            cfg = CATS[nav(list(CATS), "rech_cat", default="⭐ Points")]
+            s, tous = stats_for(log, cfg, n), stats_for(log, cfg, len(log))
+            quoi = "3+ tirs" if cfg["key"] == "shots" else f'Au moins 1 {cfg["unit"]}'
+            st.markdown(
+                f'<div class="card"><div class="row"><div class="chip">{quoi} : {s["hits"]} matchs sur {s["k"]}</div>'
+                f'<div class="big">{s["pct"]:.0f}%</div></div>{barres(s["dots"])}'
+                f'<div class="muted">{s["total"]} {cfg["sname"]} en {s["k"]} matchs · sur toute la saison : '
+                f'{tous["pct"]:.0f}% des matchs · le plus récent à droite</div></div>',
+                unsafe_allow_html=True,
+            )
+        table_matchs(w, gardien)
+
+        if team in gmap and en_cours and not gardien:
+            opp = gmap[team][0]
+            section(f"🆚 Contre {opp}", "Son adversaire du jour choisi dans ⚙️ Réglages, sur leurs 10 dernières rencontres au maximum.")
+            h2h, manquants = load_h2h([({"id": pid}, opp)], {pid: log}, saison_de(jour))
+            vs = h2h[pid]
+            if manquants:
+                h2h_passe.clear()
+                st.warning("L'API NHL n'a pas envoyé les anciennes saisons. Recharge dans une minute.")
+            elif not vs:
+                st.info(f"Aucun match contre {opp} ces dernières saisons.")
+            if vs:
+                tuiles([(len(vs), "matchs")] + [(sum(x.get(k, 0) for x in vs), l) for k, l in (("goals", "buts"), ("assists", "passes"), ("points", "points"))])
+                table_matchs(vs, False)
+
+    lignes = par_saison(p.get("seasonTotals", []), gardien)
+    if lignes:
+        section("Saison par saison", "NHL, saison régulière.")
+        st.dataframe(pd.DataFrame(lignes), hide_index=True)
+    st.caption("Ces chiffres montrent ce qu'il a déjà fait, pas ce qu'il fera au prochain match.")
+
+
+def table_matchs(matchs, gardien):
+    lignes = []
+    for x in matchs:
+        ligne = {
+            "Date": jour_txt(x.get("gameDate", "")),
+            "Match": ("vs " if x.get("homeRoadFlag") == "H" else "@ ") + x.get("opponentAbbrev", "?"),
+        }
+        if gardien:
+            pris, tirs = x.get("goalsAgainst", 0), x.get("shotsAgainst", 0)
+            ligne |= {
+                "Résultat": {"W": "Victoire", "L": "Défaite", "O": "Défaite prol."}.get(x.get("decision"), "-"),
+                "Arrêts": tirs - pris,
+                "Buts pris": pris,
+                "% arrêts": round(100 * (1 - pris / tirs), 1) if tirs else None,
+            }
+        else:
+            ligne |= {"Buts": x.get("goals", 0), "Passes": x.get("assists", 0), "Points": x.get("points", 0), "Tirs": x.get("shots", 0)}
+        ligne["Temps"] = x.get("toi", "")
+        lignes.append(ligne)
+    st.dataframe(pd.DataFrame(lignes), hide_index=True)
+
+
 def combo_card(legs):
     prob = math.prod(r["p_point"] / 100 for r in legs)
     lines = "".join(leg_html(r, "1+ point", r["p_point"]) for r in legs)
@@ -1473,7 +1701,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-page = nav(["🏠 Matchs", "🔥 Joueurs", "🆚 Face à face", "🚦 Je joue ?", "🎯 Paris", "🎰 Combiné", "📒 Mes paris", "⭐ Favoris"], "page")
+page = nav(["🏠 Matchs", "🔎 Recherche", "🔥 Joueurs", "🆚 Face à face", "🚦 Je joue ?", "🎯 Paris", "🎰 Combiné", "📒 Mes paris", "⭐ Favoris"], "page")
 
 if toutes:
     standings = safe_api("/standings/now", {}).get("standings", [])
@@ -1504,6 +1732,10 @@ if page == "🏠 Matchs":
 
 if page == "📒 Mes paris":
     mes_paris_page()
+    st.stop()
+
+if page == "🔎 Recherche":
+    recherche_page()
     st.stop()
 
 if not teams:
