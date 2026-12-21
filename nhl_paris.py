@@ -1,5 +1,5 @@
 """
-NHL PARIS v10 : comptes et abonnement (éteints tant que les Secrets ne sont pas remplis), paris de l'IA à enregistrer, ajout d'un pari déjà fait, direct, équipes, résultats de l'IA, bilan par type, comparateur, recherche de joueur, chargement régulier, je joue ou pas, blessés, gardiens, temps de jeu, % corrigés sur les vrais résultats, face à face, combiné à la cote demandée, suivi de mes paris
+NHL PARIS v11 : nouvelle interface, comptes et abonnement (éteints tant que les Secrets ne sont pas remplis), paris de l'IA à enregistrer, ajout d'un pari déjà fait, direct, équipes, résultats de l'IA, bilan par type, comparateur, recherche de joueur, chargement régulier, je joue ou pas, blessés, gardiens, temps de jeu, % corrigés sur les vrais résultats, face à face, combiné à la cote demandée, suivi de mes paris
 -----------------------------------------------------
 Installation : pip install streamlit pandas requests anthropic
 Lancement    : streamlit run nhl_paris.py
@@ -40,7 +40,7 @@ POIDS_SAISON_PASSEE = 40
 NIVEAU_BUTS = 0.95
 FORCE_ADVERSAIRE = 0.5
 # (marché, % annoncé, % réel) : les 10 % de joueurs les mieux notés, du 17/11 au 20/12/2026 (487 cas chacun)
-FIABILITE = [("⚽ Buteur", 37.7, 36.3), ("🎯 Passeur", 54.9, 55.9), ("⭐ 1+ point", 69.6, 70.2)]
+FIABILITE = [("Buteur", 37.7, 36.3), ("Passeur", 54.9, 55.9), ("1+ point", 69.6, 70.2)]
 
 # % de victoire des équipes : réglés sur la saison 2025-26, vérifiés sur 499 matchs de 2026-27
 EQ_MATCHS_MOYENS = 60  # matchs « moyens » ajoutés à chaque équipe, car peu de matchs trompent
@@ -52,26 +52,26 @@ EQ_NUL = 1.6  # les égalités après 60 min sont plus fréquentes que le calcul
 FIABILITE_EQ = [("entre 50 et 55 %", 260, 52.3, 50.0), ("entre 55 et 60 %", 169, 57.3, 59.2), ("à plus de 60 %", 70, 63.2, 71.4)]
 
 CATS = {
-    "⚽ Buteurs": dict(key="goals", thr=1, unit="but", season="S_buts", sname="buts"),
-    "🎯 Passeurs": dict(key="assists", thr=1, unit="passe", season="S_passes", sname="passes"),
-    "⭐ Points": dict(key="points", thr=1, unit="point", season="S_pts", sname="points"),
-    "🔫 Tirs": dict(key="shots", thr=3, unit="tir", season="S_tirs", sname="tirs"),
+    "Buteurs": dict(key="goals", thr=1, unit="but", season="S_buts", sname="buts"),
+    "Passeurs": dict(key="assists", thr=1, unit="passe", season="S_passes", sname="passes"),
+    "Points": dict(key="points", thr=1, unit="point", season="S_pts", sname="points"),
+    "Tirs": dict(key="shots", thr=3, unit="tir", season="S_tirs", sname="tirs"),
 }
 
 # marché -> (colonne proba, colonne forme, proba mini par défaut)
 MARKETS = {
-    "⚽ Buteur": ("p_but", "f_but", 15),
-    "🎯 Passeur": ("p_passe", "f_passe", 25),
-    "⭐ 1+ point": ("p_point", "f_point", 35),
+    "Buteur": ("p_but", "f_but", 15),
+    "Passeur": ("p_passe", "f_passe", 25),
+    "1+ point": ("p_point", "f_point", 35),
 }
 
-# paris de l'IA : (titre, marché affiché, colonne proba, type, couleur, colonnes de tri)
+# paris de l'IA : (titre, marché affiché, colonne proba, type, colonnes de tri)
 PICK_DEFS = [
-    ("🛡️ Le plus sûr", "1+ point", "p_point", "point", "#22c55e", ["p_point"]),
-    ("⚽ Buteur du soir", "Buteur", "p_but", "but", "#f59e0b", ["p_but"]),
-    ("🎯 Passeur du soir", "Passeur", "p_passe", "passe", "#38bdf8", ["p_passe"]),
-    ("🔥 Joueur en feu", "1+ point", "p_point", "point", "#ef4444", ["f_point", "p_point"]),
-    ("🚀 Pari osé", "Buteur", "p_but", "but", "#e879f9", ["f_but", "p_but"]),
+    ("Le plus sûr", "1+ point", "p_point", "point", ["p_point"]),
+    ("Buteur du soir", "Buteur", "p_but", "but", ["p_but"]),
+    ("Passeur du soir", "Passeur", "p_passe", "passe", ["p_passe"]),
+    ("Joueur en feu", "1+ point", "p_point", "point", ["f_point", "p_point"]),
+    ("Pari osé", "Buteur", "p_but", "but", ["f_but", "p_but"]),
 ]
 
 # modèles de ticket par match : liste des paris à placer
@@ -88,25 +88,26 @@ TEMPLATES = {
     "Aucun pari sur ce match": [],
 }
 SLOT = {
-    "but": ("p_but", "⚽ Buteur"),
-    "passe": ("p_passe", "🎯 Passeur"),
-    "point": ("p_point", "⭐ 1+ point"),
-    "tirs": ("p_tirs", "🔫 3+ tirs"),  # plus proposé (pas sur Winamax), gardé pour les anciens paris enregistrés
-    "victoire": ("", "🏆 Victoire (prolongation incluse)"),
-    "victoire60": ("", "🏒 Victoire en 60 min"),
-    "autre": ("", "📝 Autre pari"),  # texte libre : l'appli ne peut pas le corriger, c'est l'utilisateur qui le fait
+    "but": ("p_but", "Buteur"),
+    "passe": ("p_passe", "Passeur"),
+    "point": ("p_point", "1+ point"),
+    "tirs": ("p_tirs", "3+ tirs"),  # plus proposé (pas sur Winamax), gardé pour les anciens paris enregistrés
+    "victoire": ("", "Victoire (prolongation incluse)"),
+    "victoire60": ("", "Victoire en 60 min"),
+    "autre": ("", "Autre pari"),  # texte libre : l'appli ne peut pas le corriger, c'est l'utilisateur qui le fait
 }
 PARIS_EQUIPE = ("victoire", "victoire60")
 
-st.set_page_config(page_title="NHL Paris", page_icon="🏒", layout="centered", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="NHL Paris", page_icon=":material/sports_hockey:", layout="centered", initial_sidebar_state="collapsed")
 
 # Thème sombre pour les menus, curseurs et tableaux (sans fichier de config à part)
 THEME = {
     "theme.base": "dark",
-    "theme.primaryColor": "#4cc2ff",
-    "theme.backgroundColor": "#070d1a",
-    "theme.secondaryBackgroundColor": "#142036",
-    "theme.textColor": "#eaf1fb",
+    "theme.primaryColor": "#3b82f6",
+    "theme.backgroundColor": "#0b0f17",
+    "theme.secondaryBackgroundColor": "#161d2b",
+    "theme.textColor": "#e6eaf2",
+    "client.toolbarMode": "minimal",
 }
 try:
     if st.get_option("theme.base") != "dark" and not st.session_state.get("_theme"):
@@ -136,97 +137,115 @@ def logo_url(ab):
     return f"https://assets.nhle.com/logos/nhl/svg/{ab}_dark.svg"
 
 
-# Fond : une patinoire vue du dessus (ligne rouge, lignes bleues, cercles d'engagement)
-RINK = (
-    "data:image/svg+xml,"
-    "%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1600 900' preserveAspectRatio='xMidYMid slice' fill='none'%3E"
-    "%3Cg stroke-width='6'%3E"
-    "%3Cpath d='M800 0V900' stroke='%23e5384f' stroke-opacity='.20' stroke-width='10'/%3E"
-    "%3Cpath d='M470 0V900M1130 0V900' stroke='%233b8dff' stroke-opacity='.20' stroke-width='14'/%3E"
-    "%3Ccircle cx='800' cy='450' r='170' stroke='%233b8dff' stroke-opacity='.20'/%3E"
-    "%3Cg stroke='%23e5384f' stroke-opacity='.16'%3E"
-    "%3Ccircle cx='200' cy='190' r='125'/%3E%3Ccircle cx='200' cy='710' r='125'/%3E"
-    "%3Ccircle cx='1400' cy='190' r='125'/%3E%3Ccircle cx='1400' cy='710' r='125'/%3E%3C/g%3E"
-    "%3C/g%3E%3C/svg%3E"
-)
-
 CSS = """
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&display=swap');
-:root{--disp:'Barlow Condensed','Arial Narrow',sans-serif;--ink:#0b1424;--line:rgba(255,255,255,.10);--soft:#b4c0d4}
-.stApp{background-color:#070d1a;background-image:linear-gradient(180deg,rgba(7,13,26,.25),rgba(7,13,26,.88) 75%),url("__RINK__"),radial-gradient(90% 60% at 50% 0%,#17386b 0%,#070d1a 75%);background-size:cover;background-position:center;background-attachment:fixed;color:#eaf1fb}
-[data-testid="stHeader"]{background:transparent}
-.block-container{padding-top:2.6rem;padding-bottom:5rem;max-width:740px}
-[data-testid="stExpander"] details{background:rgba(11,20,36,.88);border:1px solid var(--line);border-radius:14px}
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+:root{--bg:#0b0f17;--surf:#121826;--surf2:#1a2232;--line:rgba(255,255,255,.09);--ink:#e6eaf2;--soft:#9aa6b8;--acc:#3b82f6;--ok:#34c77b;--ko:#f06a6a}
+.stApp{background:var(--bg);color:var(--ink)}
+.stApp,.stApp [data-testid="stMarkdownContainer"],.stApp p,.stApp label,.stApp input,.stApp button,.stApp textarea,.stApp li,.stApp td,.stApp th{font-family:Inter,system-ui,-apple-system,'Segoe UI',sans-serif}
+.stApp [data-testid="stIconMaterial"]{font-family:'Material Symbols Rounded'}
+[data-testid="stHeader"]{background:transparent;height:2.4rem}
+.block-container{padding-top:1.4rem;padding-bottom:5rem;max-width:940px}
 [data-testid="stMarkdownContainer"] img{max-width:none}
+[data-testid="stExpander"] details{background:var(--surf);border:1px solid var(--line);border-radius:10px}
+[data-testid="stExpander"] summary p{font-size:.88rem;font-weight:500;color:var(--soft)}
+.stButton button,.stLinkButton a,.stDownloadButton button{border-radius:8px;font-weight:600;min-height:42px}
 
-.hero{position:relative;overflow:hidden;padding:6px 0 4px;margin-bottom:10px}
-.hero .t{font-family:var(--disp);font-size:3.3rem;font-weight:800;line-height:.95;color:#fff;text-transform:uppercase}
-.hero .s{color:var(--soft);font-size:.95rem;margin-top:6px}
-.strip{display:flex;flex-wrap:wrap;gap:7px;margin-top:14px}
-.strip span{display:flex;align-items:center;gap:3px;background:rgba(11,20,36,.85);border:1px solid var(--line);border-radius:10px;padding:3px 8px;font-size:.72rem;color:var(--soft)}
-.strip img{width:26px;height:26px;object-fit:contain}
+/* menu */
+.st-key-nav1{border-bottom:1px solid var(--line);margin-top:4px}
+.st-key-nav1 [role]>button:first-child{margin-left:-2px!important}
+.st-key-nav2{margin:-6px 0 -4px}
+.st-key-nav1 button,.st-key-nav2 button{border:0!important;background:transparent!important;border-radius:0!important;color:var(--soft)!important;margin:0!important}
+.st-key-nav1 button{padding:10px 16px!important;min-height:46px;border-bottom:2px solid transparent!important}
+.st-key-nav1 button p{font-size:1rem;font-weight:600}
+.st-key-nav1 button:is([kind$="Active"],[aria-checked="true"],[aria-pressed="true"]){color:#fff!important;border-bottom-color:var(--acc)!important}
+.st-key-nav2 button{padding:6px 12px!important;min-height:38px;border-radius:8px!important}
+.st-key-nav2 button p{font-size:.88rem;font-weight:500}
+.st-key-nav2 button:is([kind$="Active"],[aria-checked="true"],[aria-pressed="true"]){color:#fff!important;background:var(--surf2)!important}
+.st-key-nav1 button:hover,.st-key-nav2 button:hover{color:#fff!important}
+.st-key-nav1 button:focus-visible,.st-key-nav2 button:focus-visible{outline:2px solid var(--acc)!important;outline-offset:-2px}
 
-.sec{font-family:var(--disp);font-weight:700;font-size:1.65rem;line-height:1.1;margin:22px 0 5px;color:#fff}
-.sub{color:var(--soft);font-size:.88rem;margin:0 0 12px}
+/* en-tête */
+.hero .t{font-size:1.45rem;font-weight:700;letter-spacing:-.02em;color:#fff;white-space:nowrap}
+.hero .t em{font-style:normal;color:var(--acc)}
+.hero .s{color:var(--soft);font-size:.85rem;text-align:right}
+.strip{display:flex;gap:8px;margin-top:14px;overflow-x:auto;scrollbar-width:none}
+.strip::-webkit-scrollbar{display:none}
+.strip span{flex:none;display:flex;align-items:center;gap:6px;background:var(--surf);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:.78rem;font-weight:500;color:var(--soft)}
+.strip b{color:#fff;font-weight:600;margin:0 4px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.strip img{width:20px;height:20px;object-fit:contain}
 
-.card{position:relative;overflow:hidden;isolation:isolate;background:var(--ink);border:1px solid var(--line);border-radius:18px;padding:16px;margin-bottom:12px;color:#eaf1fb}
+.sec{font-weight:700;font-size:1.25rem;line-height:1.25;letter-spacing:-.01em;margin:18px 0 4px;color:#fff}
+.sub{color:var(--soft);font-size:.9rem;line-height:1.5;margin:0 0 14px;max-width:65ch}
+
+/* cartes */
+.card{position:relative;overflow:hidden;background:var(--surf);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:12px;color:var(--ink)}
 .card b{color:#fff}
-.card.team{background:linear-gradient(112deg,color-mix(in srgb,var(--t) 78%,#0b1424) 0%,color-mix(in srgb,var(--t) 30%,#0b1424) 48%,#0b1424 100%)}
-.card.duel{padding:20px 16px;background:linear-gradient(100deg,color-mix(in srgb,var(--t) 80%,#0b1424) 0%,#0b1424 46%,#0b1424 54%,color-mix(in srgb,var(--t2) 80%,#0b1424) 100%)}
-.card.team,.card.duel{background-origin:border-box}
-.card.team .muted{color:#e3eaf5}
-.wm{position:absolute;z-index:-1;right:-34px;top:50%;width:230px;height:230px;transform:translateY(-50%);object-fit:contain;opacity:.17;pointer-events:none}
+.card.team::before,.leg::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--t)}
+.card.duel{padding-top:19px}
+.card.duel::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;background:linear-gradient(90deg,var(--t) 50%,var(--t2) 50%)}
 .row{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.tete{margin-bottom:14px}
+.pied{margin-top:12px;padding-top:12px;border-top:1px solid var(--line);font-size:.88rem;color:var(--soft)}
+.pied b{font-size:1.1rem;font-variant-numeric:tabular-nums}
 .who{display:flex;align-items:center;gap:14px;min-width:0}
-.ava{position:relative;flex:none;width:78px;height:78px}
-.ava .ph{width:78px;height:78px;border-radius:50%;object-fit:cover;background:rgba(255,255,255,.14);border:2px solid rgba(255,255,255,.55);display:block}
-.ava .lg{position:absolute;right:-9px;bottom:-5px;width:36px;height:36px;border-radius:50%;background:#0b1424;border:2px solid rgba(255,255,255,.55);padding:3px;object-fit:contain;box-sizing:border-box}
-.ava.sm,.ava.sm .ph{width:50px;height:50px}
-.ava.sm .lg{width:25px;height:25px;right:-7px;bottom:-4px;padding:2px}
-.name{font-family:var(--disp);font-size:1.5rem;font-weight:700;line-height:1.05;color:#fff}
-.vs{display:flex;align-items:center;gap:5px;font-size:.82rem;color:#d7e0ee;margin-top:4px}
-.vs img{width:22px;height:22px;object-fit:contain}
-.tm{display:flex;flex-direction:column;align-items:center;gap:4px;width:112px;text-align:center}
-.tm img{width:92px;height:92px;object-fit:contain;filter:drop-shadow(0 4px 8px rgba(0,0,0,.45))}
-.tm span{font-family:var(--disp);font-weight:700;font-size:1.15rem;line-height:1.05;color:#fff}
+.ava{position:relative;flex:none;width:60px;height:60px}
+.ava .ph{width:60px;height:60px;border-radius:50%;object-fit:cover;background:var(--surf2);display:block}
+.ava .ph.eq{object-fit:contain;padding:5px;box-sizing:border-box;background:none}
+.ava .lg{position:absolute;right:-6px;bottom:-4px;width:26px;height:26px;border-radius:50%;background:var(--surf);padding:3px;object-fit:contain;box-sizing:border-box}
+.ava.sm,.ava.sm .ph{width:44px;height:44px}
+.ava.sm .lg{width:20px;height:20px;right:-5px;bottom:-3px;padding:2px}
+.name{font-size:1.05rem;font-weight:600;line-height:1.25;color:#fff}
+.rang{display:inline-block;min-width:1.6em;color:var(--soft);font-weight:500;font-variant-numeric:tabular-nums}
+.vs{display:flex;align-items:center;flex-wrap:wrap;gap:5px;font-size:.82rem;color:var(--soft);margin-top:3px}
+.vs img{width:18px;height:18px;object-fit:contain}
+.pari{font-size:.84rem;font-weight:500;color:var(--ink);margin-top:3px}
+.tm{display:flex;flex-direction:column;align-items:center;gap:6px;width:112px;text-align:center}
+.tm img{width:56px;height:56px;object-fit:contain}
+.tm span{font-weight:600;font-size:.92rem;line-height:1.2;color:#fff}
 .mid{text-align:center}
-.time,.score{font-family:var(--disp);font-size:2.7rem;font-weight:800;color:#fff;line-height:1;white-space:nowrap}
-.muted{color:var(--soft);font-size:.82rem}
-.big{font-family:var(--disp);font-size:2.6rem;font-weight:800;line-height:.95;text-align:right;color:#fff;white-space:nowrap}
-.big small{display:block;font-family:'Source Sans','Source Sans Pro',sans-serif;font-size:.75rem;font-weight:500;color:#d7e0ee;margin-top:4px}
-.form{display:flex;gap:4px;margin:14px 0 8px}
-.form i{flex:1;height:9px;border-radius:3px;background:rgba(255,255,255,.17)}
-.form i.on{background:#3ddc84}
-.badge{display:inline-block;padding:3px 10px;border-radius:99px;font-size:.75rem;font-weight:700}
-.b-fut{background:rgba(76,194,255,.20);color:#8bd7ff}
-.b-live{background:#d92d3f;color:#fff}
-.b-end{background:rgba(255,255,255,.14);color:#d7e0ee}
-.chip{font-weight:700;font-size:.95rem;color:#fff}
-.ring{width:80px;height:80px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none}
-.ring i{width:64px;height:64px;border-radius:50%;background:#0b1424;display:flex;align-items:center;justify-content:center;font-family:var(--disp);font-style:normal;font-weight:800;font-size:1.45rem;color:#fff}
-.why{margin-top:14px;padding:9px 12px;border-radius:10px;background:rgba(5,10,20,.55);font-size:.86rem;color:#dbe4f1}
-.hint{margin-top:10px;font-size:.86rem;color:#dbe4f1}
-.hint b{color:#5ee79a}
-.leg{position:relative;overflow:hidden;isolation:isolate;display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 12px;margin-top:7px;border-radius:12px;font-size:.9rem;background:linear-gradient(100deg,color-mix(in srgb,var(--t) 62%,#0b1424),color-mix(in srgb,var(--t) 14%,#101b30) 70%)}
-.leg .wm{width:110px;height:110px;right:60px}
-.leg .name{font-size:1.2rem}
-.leg .odd{text-align:right;flex:none}
-.leg .odd b{font-family:var(--disp);font-size:1.45rem;line-height:1;display:block}
-.combo,.ticket{border-color:rgba(255,255,255,.2)}
+.time,.score{font-size:1.75rem;font-weight:700;letter-spacing:-.02em;color:#fff;line-height:1.1;white-space:nowrap;font-variant-numeric:tabular-nums}
+.muted{color:var(--soft);font-size:.82rem;line-height:1.45}
+.big{font-size:1.7rem;font-weight:700;letter-spacing:-.02em;line-height:1.05;text-align:right;color:#fff;white-space:nowrap;font-variant-numeric:tabular-nums}
+.big small{display:block;font-size:.75rem;font-weight:400;letter-spacing:0;color:var(--soft);margin-top:4px}
+.form{display:flex;gap:3px;margin:14px 0 8px}
+.form i{flex:1;height:6px;border-radius:2px;background:rgba(255,255,255,.12)}
+.form i.on{background:var(--ok)}
+.badge{display:inline-block;padding:3px 9px;border-radius:6px;font-size:.74rem;font-weight:600;white-space:nowrap}
+.b-fut{background:rgba(59,130,246,.18);color:#8db9ff}
+.b-live{background:#c93340;color:#fff}
+.b-end{background:rgba(255,255,255,.09);color:#c3ccda}
+.b-win{background:rgba(52,199,123,.17);color:#62dc9d}
+.b-lose{background:rgba(240,106,106,.17);color:#ff9a9a}
+.chip{font-weight:600;font-size:.92rem;color:#fff}
+.jauge{flex:none;width:84px;text-align:right}
+.jauge b{font-size:1.7rem;font-weight:700;letter-spacing:-.02em;line-height:1.1;font-variant-numeric:tabular-nums}
+.jauge i{display:block;height:4px;margin-top:6px;border-radius:2px;background:linear-gradient(90deg,var(--c) var(--p),rgba(255,255,255,.12) var(--p))}
+.why{margin-top:14px;font-size:.86rem;line-height:1.5;color:var(--soft)}
+.alerte{color:var(--ko);font-weight:600}
+.hint{margin-top:12px;font-size:.88rem;line-height:1.5;color:var(--ink)}
+.hint b{color:#fff}
+.leg{position:relative;overflow:hidden;display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 12px 12px 15px;margin-top:8px;border-radius:8px;font-size:.88rem;background:var(--surf2)}
+.leg .name{font-size:.98rem}
+.leg .odd{text-align:right;flex:none;font-size:.76rem;color:var(--soft);line-height:1.6}
+.leg .odd b{font-size:1.15rem;font-weight:700;line-height:1.2;display:block;font-variant-numeric:tabular-nums}
 .total{display:flex;gap:8px;margin-top:14px}
-.total div{flex:1;min-width:0;background:rgba(255,255,255,.07);border-radius:12px;padding:10px 6px;text-align:center;font-size:.76rem;color:var(--soft)}
-.total b{display:block;font-family:var(--disp);font-size:1.75rem;line-height:1.05;color:#fff}
-.total .ok b{color:#5ee79a}
-.total .ko b{color:#ff8a95}
-.b-win{background:rgba(61,220,132,.22);color:#5ee79a}
-.b-lose{background:rgba(217,45,63,.28);color:#ff8a95}
+.total div{flex:1;min-width:0;background:var(--surf2);border-radius:8px;padding:10px 6px;text-align:center;font-size:.75rem;line-height:1.35;color:var(--soft)}
+.total b{display:block;font-size:1.2rem;font-weight:700;letter-spacing:-.01em;line-height:1.3;color:#fff;font-variant-numeric:tabular-nums}
+.total .ok b{color:var(--ok)}
+.total .ko b{color:var(--ko)}
+.card table{border-collapse:collapse}
+.card table th{color:var(--soft)!important;font-weight:500!important;font-size:.8rem}
+.card table th,.card table td{border:0!important;border-bottom:1px solid var(--line)!important;padding:9px 6px!important;font-variant-numeric:tabular-nums}
+.card table tr:last-child td{border-bottom:0!important}
 @media(max-width:480px){
- .hero .t{font-size:2.6rem}.card{padding:13px}.tm{width:88px}.tm img{width:70px;height:70px}.time,.score{font-size:2.1rem}
- .ava,.ava .ph{width:62px;height:62px}.ava .lg{width:30px;height:30px}.name{font-size:1.28rem}.big{font-size:2.1rem}.ring{width:68px;height:68px}.ring i{width:54px;height:54px;font-size:1.2rem}
+ .card{padding:14px}.tm{width:92px}.tm img{width:46px;height:46px}.time,.score{font-size:1.5rem}
+ .st-key-nav1 button{padding:10px 8px!important}.st-key-nav1 button p{font-size:.92rem}.st-key-nav2 button{padding:6px 7px!important}.st-key-nav2 button p{font-size:.82rem}
+ .ava,.ava .ph{width:52px;height:52px}
 }
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
-""".replace("__RINK__", RINK)
+"""
 st.markdown(CSS, unsafe_allow_html=True)
 
 
@@ -696,19 +715,19 @@ def reason(r, kind):
         b.append("joue à domicile")
     if not b:
         b.append("forme régulière sur la saison")
-    alerte = ["⚠️ incertain (petite blessure)"] if r["incertain"] else []
+    alerte = ["Incertain (petite blessure)"] if r["incertain"] else []
     return " · ".join(alerte + b[:3])
 
 
 def ai_picks(proj):
     picks, used = [], set()
-    for titre, marche, pcol, kind, color, sortcols in PICK_DEFS:
+    for titre, marche, pcol, kind, sortcols in PICK_DEFS:
         d = proj[~proj["id"].isin(used)]
         if d.empty:
             d = proj
         row = d.sort_values(sortcols, ascending=False).iloc[0]
         used.add(row["id"])
-        picks.append((titre, marche, pcol, kind, color, row))
+        picks.append((titre, marche, pcol, kind, row))
     return picks
 
 
@@ -730,8 +749,8 @@ def ai_combo(proj, legs=3):
 # l'appli marche alors comme avant, avec un seul fichier pour tout le monde.
 # La connexion et les mots de passe sont gérés par le service de connexion, jamais par cette appli.
 # ----------------------------------------------------------------------------
-PAGES_PERSO = ("📒 Mes paris", "⭐ Favoris")
-PAGES_ABONNES = ("🏒 Équipes", "🚦 Je joue ?", "🎯 Paris", "🎰 Combiné")
+PAGES_PERSO = ("Mes paris", "Favoris")
+PAGES_ABONNES = ("Équipes", "Vérifier une cote", "Sélections IA", "Combiné")
 
 
 def secret(nom, defaut=None):
@@ -809,7 +828,7 @@ def est_abonne():
 
 
 def bouton_connexion(cle):
-    if st.button("👤 Se connecter ou créer un compte", key=f"login_{cle}", type="primary"):
+    if st.button("Se connecter ou créer un compte", key=f"login_{cle}", type="primary"):
         st.login()
 
 
@@ -819,15 +838,15 @@ def controler_acces(page):
         return
     if connecte():
         if st.user.get("email_verified") is not True:
-            section("📧 Vérifie ton e-mail")
+            section("Vérifie ton e-mail")
             st.info("Clique sur le lien reçu par e-mail, puis déconnecte-toi et reconnecte-toi ici.")
             if st.button("Se déconnecter", key="deco_mail"):
                 st.logout()
             st.stop()
         if mon_compte() is None:
-            section("👋 Bienvenue", "Une dernière étape avant de créer ton compte.")
+            section("Bienvenue", "Une dernière étape avant de créer ton compte.")
             ok = st.checkbox("J'ai 18 ans ou plus, et j'ai compris que l'appli ne garantit aucun gain.")
-            st.caption("On enregistre ton e-mail, la date d'inscription, tes paris et tes favoris. Tu peux tout effacer dans 👤 Compte.")
+            st.caption("On enregistre ton e-mail, la date d'inscription, tes paris et tes favoris. Tu peux tout effacer dans Mon compte.")
             if st.button("Créer mon compte", type="primary", disabled=not ok):
                 base_ou_stop(
                     "POST", "", {"id": st.user.sub, "email": str(st.user.email).lower(), "majeur_le": datetime.now(PARIS).isoformat()},
@@ -842,7 +861,7 @@ def controler_acces(page):
         bouton_connexion("perso")
         st.stop()
     if secret("ABONNEMENT", False) is True and page in PAGES_ABONNES and not est_abonne():
-        section("⭐ Réservé aux abonnés")
+        section("Réservé aux abonnés")
         st.info("Cette page fait partie de l'abonnement. Les matchs, le direct, la recherche et les résultats de l'IA restent gratuits.")
         if not connecte():
             bouton_connexion("abo")
@@ -854,7 +873,7 @@ def controler_acces(page):
 
 
 def compte_page():
-    section("👤 Mon compte")
+    section("Mon compte")
     if not connecte():
         st.info("Avec un compte, tes paris et favoris sont gardés, et toi seul les vois.")
         bouton_connexion("compte")
@@ -862,13 +881,13 @@ def compte_page():
     c = mon_compte(frais=True)
     st.markdown(f'Connecté avec **{esc(c["email"])}**')
     if est_admin():
-        st.markdown("⭐ Administrateur")
+        st.markdown("Administrateur")
     elif secret("ABONNEMENT", False) is True:
-        st.markdown(f'⭐ Abonné jusqu\'au {jour_txt(c["premium_jusqu"])}' if est_abonne() else "Compte gratuit")
+        st.markdown(f'Abonné jusqu\'au {jour_txt(c["premium_jusqu"])}' if est_abonne() else "Compte gratuit")
     if st.button("Se déconnecter", key="deco"):
         st.logout()
-    with st.expander("🗑️ Effacer mes données"):
-        st.warning("Ton e-mail, tes paris et tes favoris seront effacés de l'appli pour toujours. Télécharge d'abord une sauvegarde dans 📒 Mes paris.")
+    with st.expander("Effacer mes données"):
+        st.warning("Ton e-mail, tes paris et tes favoris seront effacés de l'appli pour toujours. Télécharge d'abord une sauvegarde dans Mes paris.")
         sur = st.checkbox("Oui, je veux tout effacer")
         if st.button("Effacer définitivement", disabled=not sur):
             base_ou_stop("DELETE", moi(), None, "return=minimal")
@@ -880,7 +899,7 @@ def compte_page():
 
 
 def admin_page():
-    section("🔧 Administration", "Visible seulement par toi.")
+    section("Administration", "Visible seulement par toi.")
     tous = base_ou_stop("GET", {"select": "email,premium_jusqu,cree_le", "order": "cree_le.desc", "limit": "1000"})
     auj = datetime.now(PARIS).date()
     actifs = sum((x["premium_jusqu"] or "") >= auj.isoformat() for x in tous)
@@ -934,7 +953,11 @@ def save_favs(favs):
 # ----------------------------------------------------------------------------
 # Mes paris : enregistrement et correction automatique à la fin des matchs
 # ----------------------------------------------------------------------------
-ICONES = {"gagné": "✅", "perdu": "❌", "annulé": "↩️", "en cours": "⏳"}
+# état d'une sélection -> (texte affiché, couleur)
+ETATS = {
+    "gagné": ("Réussi", "b-win"), "réussi": ("Réussi", "b-win"), "perdu": ("Raté", "b-lose"), "annulé": ("Annulé", "b-end"),
+    "en cours": ("En cours", "b-fut"), "en tête": ("En tête", "b-win"), "à venir": ("À venir", "b-end"), "inconnu": ("Indisponible", "b-end"),
+}
 
 
 def load_bets():
@@ -1074,12 +1097,38 @@ def settle_all(bets):
 # ----------------------------------------------------------------------------
 # Composants visuels
 # ----------------------------------------------------------------------------
+def _garder_choix(key):
+    # un clic sur l'onglet déjà ouvert ne doit pas le désélectionner
+    if st.session_state[key] is None:
+        st.session_state[key] = st.session_state.get("_" + key)
+
+
 def nav(options, key, default=None):
     default = default or options[0]
-    if hasattr(st, "segmented_control"):
-        v = st.segmented_control("nav", options, default=default, key=key, label_visibility="collapsed")
-        return v or default
-    return st.radio("nav", options, index=options.index(default), horizontal=True, key=key, label_visibility="collapsed")
+    v = st.segmented_control(
+        "nav", options, default=default, key=key, label_visibility="collapsed", on_change=_garder_choix, args=(key,)
+    ) or default
+    st.session_state["_" + key] = v
+    return v
+
+
+MENU = {
+    "Matchs": ["Matchs du jour", "En direct", "Équipes"],
+    "Joueurs": ["Classement", "Recherche", "Face à face", "Favoris"],
+    "Paris": ["Sélections IA", "Combiné", "Vérifier une cote"],
+    "Suivi": ["Mes paris", "Résultats IA"],
+}
+
+
+def menu():
+    """Deux niveaux : la rubrique, puis la page."""
+    rubriques = MENU | ({"Compte": ["Mon compte"]} if comptes_actifs() else {})
+    with st.container(key="nav1"):
+        r = nav(list(rubriques), "rubrique")
+    if len(rubriques[r]) == 1:
+        return rubriques[r][0]
+    with st.container(key="nav2"):
+        return nav(rubriques[r], f"page_{r}")
 
 
 def section(titre, sous=""):
@@ -1090,12 +1139,10 @@ def section(titre, sous=""):
 
 def avatar(url, team, small=False):
     cls = "ava sm" if small else "ava"
-    photo = f'<img class="ph" src="{esc(url)}" alt="">' if url else '<div class="ph"></div>'
+    if not url:  # pari sur une équipe : son logo prend la place de la photo
+        return f'<div class="{cls}"><img class="ph eq" src="{logo_url(esc(team))}" alt="{esc(team)}"></div>'
+    photo = f'<img class="ph" src="{esc(url)}" alt="">'
     return f'<div class="{cls}">{photo}<img class="lg" src="{logo_url(esc(team))}" alt="{esc(team)}"></div>'
-
-
-def watermark(team):
-    return f'<img class="wm" src="{logo_url(esc(team))}" alt="">'
 
 
 def versus(team, opp, home, extra=""):
@@ -1112,8 +1159,9 @@ def fmt_pct(p):
     return f"{v:.0f}%" if v >= 10 else (f"{v:.1f}%" if v >= 1 else f"{v:.2f}%")
 
 
-def ring(p, color):
-    return f'<div class="ring" style="background:conic-gradient({color} {p:.0f}%,rgba(255,255,255,.16) 0)"><i>{p:.0f}%</i></div>'
+def ring(p, color="var(--acc)"):
+    """Pourcentage avec sa jauge."""
+    return f'<div class="jauge" style="--c:{color};--p:{p:.0f}%"><b>{p:.0f}%</b><i></i></div>'
 
 
 def game_card(g):
@@ -1132,7 +1180,7 @@ def game_card(g):
 
     def team(t):
         nom = t.get("commonName", {}).get("default") or t["abbrev"]
-        repos = '<div class="muted">😴 a joué hier</div>' if t["abbrev"] in fatigue else ""
+        repos = '<div class="muted">a joué hier</div>' if t["abbrev"] in fatigue else ""
         return f'<div class="tm"><img src="{logo_url(esc(t["abbrev"]))}" alt=""><span>{esc(nom)}</span>{repos}</div>'
 
     if a.get("score") is not None and h.get("score") is not None:
@@ -1142,12 +1190,12 @@ def game_card(g):
     st.markdown(
         f'<div class="card duel" style="--t:{tcolor(a["abbrev"])};--t2:{tcolor(h["abbrev"])}">'
         f'<div class="row">{team(a)}<div class="mid">{mid}<div style="margin-top:8px">{badge}</div>'
-        f'<div class="muted" style="margin-top:6px">{esc(heure)}, heure de Paris</div></div>{team(h)}</div></div>',
+        f'<div class="muted" style="margin-top:6px">{"heure de Paris" if a.get("score") is None else f"début {esc(heure)}"}</div></div>{team(h)}</div></div>',
         unsafe_allow_html=True,
     )
     if etat not in ("FUT", "PRE"):
         return
-    with st.expander(f'🧤 Gardiens et 🚑 blessés : {a["abbrev"]} @ {h["abbrev"]}'):
+    with st.expander(f'Gardiens et blessés : {a["abbrev"]} @ {h["abbrev"]}'):
         bl, gd = blesses(), gardiens()
         for ab in (a["abbrev"], h["abbrev"]):
             nom, sur = gd.get(ab, ("pas encore connu", None))
@@ -1157,13 +1205,13 @@ def game_card(g):
             else:
                 noms = [f'{n} ({"incertain" if s == "Day-To-Day" else "absent"})' for (eq, _), (n, s) in bl.items() if eq == ab]
                 liste = ", ".join(noms) or "aucun"
-            st.markdown(f"**{ab}** · 🧤 {nom}{etat_g}\n\n🚑 {liste}")
+            st.markdown(f"**{ab}**  \nGardien : {nom}{etat_g}  \nBlessés : {liste}")
 
 
 def player_card(r, s, cfg, tag, fav, rank=None, note=None):
     pct = s["pct"]
-    medal = ({1: "🥇", 2: "🥈", 3: "🥉"}.get(rank, f"{rank}.") + " ") if rank else ""
-    star = " ⭐" if fav else ""
+    medal = f'<span class="rang">{rank}</span>' if rank else ""
+    star = ' <span class="badge b-fut">Favori</span>' if fav else ""
     if cfg["key"] == "shots":
         big, bigsub = f'{s["avg"]:.1f}', "tirs / match"
         line = f'{s["hits"]}/{s["k"]} matchs à 3+ tirs'
@@ -1174,16 +1222,16 @@ def player_card(r, s, cfg, tag, fav, rank=None, note=None):
     saison = f'saison : {r[cfg["season"]]} {cfg["sname"]} en {r["GP"]} matchs'
     team = r["Équipe"]
     lg = logs.get(r["id"], [])
-    infos = f'<div class="muted">⏱️ {esc(toi_txt(minutes(lg[:5]), minutes(lg)))}</div>' if lg else ""
+    infos = f'<div class="muted">Temps de jeu : {esc(toi_txt(minutes(lg[:5]), minutes(lg)))}</div>' if lg else ""
     b = (blesses() or {}).get((team, cle_nom(r["Joueur"])))
     if b:
-        infos += f'<div class="why">🚑 {esc("Incertain" if b[1] == "Day-To-Day" else "Blessé / absent")}</div>'
+        infos += f'<div class="why alerte">{esc("Incertain" if b[1] == "Day-To-Day" else "Blessé / absent")}</div>'
     if team in gmap:
         sous = versus(team, *gmap[team], extra=r["Pos"])
     else:
         sous = f'<div class="vs">{esc(team)} · {esc(r["Pos"])}</div>'
     st.markdown(
-        f'<div class="card team" style="--t:{tcolor(team)}">{watermark(team)}'
+        f'<div class="card team" style="--t:{tcolor(team)}">'
         f'<div class="row"><div class="who">{avatar(r.get("Photo"), team)}<div>'
         f'<div class="name">{medal}{esc(r["Joueur"])}{star}</div>{sous}</div></div>'
         f'<div class="big">{big}<small>{bigsub}</small></div></div>'
@@ -1193,31 +1241,34 @@ def player_card(r, s, cfg, tag, fav, rank=None, note=None):
     )
 
 
-def ai_card(titre, marche, pcol, kind, color, r):
+def ai_card(titre, marche, pcol, kind, r):
     prob = r[pcol]
-    cj = 100 / prob
     team = r["Équipe"]
     st.markdown(
-        f'<div class="card team" style="--t:{tcolor(team)}">{watermark(team)}'
-        f'<div class="row"><span class="chip">{esc(titre)}</span><span class="muted">Pari : <b>{esc(marche)}</b></span></div>'
-        f'<div class="row" style="margin-top:12px"><div class="who">{avatar(r["Photo"], team)}'
+        f'<div class="card team" style="--t:{tcolor(team)}">'
+        f'<div class="row tete"><span class="chip">{esc(titre)}</span><span class="muted">{esc(marche)}</span></div>'
+        f'<div class="row"><div class="who">{avatar(r["Photo"], team)}'
         f'<div><div class="name">{esc(r["Joueur"])}</div>{versus(team, r["Adv"], r["home"])}</div></div>'
-        f'{ring(prob, color)}</div>'
-        f'<div class="why">💡 {esc(reason(r, kind))}</div>'
-        f'<div class="hint">À jouer si la cote Winamax est <b>supérieure à {cj:.2f}</b></div></div>',
+        f'{ring(prob)}</div>'
+        f'<div class="why">{esc(reason(r, kind))}</div>'
+        f'<div class="row pied"><span>Cote minimale à jouer</span><b>{100 / prob:.2f}</b></div></div>',
         unsafe_allow_html=True,
     )
 
 
-def leg_html(r, label, prob, cote=None):
-    """Une ligne de ticket : photo, logo et couleur de l'équipe."""
+def leg_html(r, label, prob, cote=None, etat=None, detail=""):
+    """Une ligne de ticket : photo, joueur, type de pari, cote et état."""
     team = r["Équipe"]
     if r.get("incertain", False):
-        label += " · ⚠️ incertain"
+        label += " · incertain"
     droite = f"<b>{cote:.2f}</b>{prob:.0f}% de chances" if cote else f"<b>{prob:.0f}%</b>de chances"
+    if etat:
+        txt, cls = ETATS[etat]
+        droite += f'<br><span class="badge {cls}">{txt}</span>'
+    suite = f'<div class="muted">{esc(detail)}</div>' if detail else ""
     return (
-        f'<div class="leg" style="--t:{tcolor(team)}">{watermark(team)}<div class="who">{avatar(r["Photo"], team, small=True)}'
-        f'<div><div class="name">{esc(r["Joueur"])}</div>{versus(team, r["Adv"], r["home"])}<div class="vs">{esc(label)}</div></div></div>'
+        f'<div class="leg" style="--t:{tcolor(team)}"><div class="who">{avatar(r["Photo"], team, small=True)}'
+        f'<div><div class="name">{esc(r["Joueur"])}</div>{versus(team, r["Adv"], r["home"])}<div class="pari">{esc(label)}</div>{suite}</div></div>'
         f'<div class="odd">{droite}</div></div>'
     )
 
@@ -1311,7 +1362,7 @@ def combo_options(cands, cible, n_choisi, max_match):
 
 
 def fiabilite():
-    with st.expander("🔍 Est-ce que les % sont fiables ?"):
+    with st.expander("Est-ce que les % sont fiables ?"):
         st.markdown(
             "Comparés aux vrais résultats du 17/11 au 20/12/2026, pour les joueurs les mieux notés :\n\n"
             "| Pari | L'appli annonçait | En vrai |\n|---|---|---|\n"
@@ -1324,7 +1375,7 @@ def fiabilite():
 
 
 def combo_page(proj, games):
-    section("Quelle cote tu veux ?", "Dis-moi la cote totale que tu vises, je cherche les joueurs et je te donne tes chances.")
+    section("Combiné sur mesure", "Dis-moi la cote totale que tu vises, je cherche les joueurs et je te donne tes chances.")
     choix = nav(["5", "10", "20", "50", "100", "500", "Autre"], "cote_cible", default="20")
     if choix == "Autre":
         cible = st.number_input("Ta cote", min_value=2.0, max_value=10000.0, value=30.0, step=1.0)
@@ -1335,7 +1386,7 @@ def combo_page(proj, games):
     n_txt = c2.selectbox("Nombre de joueurs", ["L'appli choisit", "2", "3", "4", "5", "6", "7", "8"])
 
     with st.expander("Plus d'options"):
-        noms = {"but": "⚽ Buteur", "passe": "🎯 Passeur", "point": "⭐ 1+ point"}
+        noms = {"but": "Buteur", "passe": "Passeur", "point": "1+ point"}
         kinds = st.multiselect("Types de paris autorisés", list(noms), default=list(noms), format_func=noms.get)
         max_match = st.selectbox(
             "Joueurs maximum par match", [1, 2, 3], index=0 if len(games) >= 4 else 1,
@@ -1386,7 +1437,7 @@ def combo_page(proj, games):
             [make_leg(c["r"], c["kind"], c["p"], c["cote"]) for c in legs], f"combo_{i}_{ident}", prob, cote, mise
         )
 
-    if st.button("🎲 Proposer d'autres joueurs"):
+    if st.button("Proposer d'autres joueurs"):
         st.session_state["combo_exclus"] = exclus | {c["r"]["id"] for _, legs in options for c in legs}
         st.rerun()
     st.caption(
@@ -1397,17 +1448,17 @@ def combo_page(proj, games):
 
 def bet_actions(legs, key, prob, cote_defaut, mise_defaut):
     """Sous chaque pari : liste à recopier sur Winamax, vérif de la cote, bouton pour l'enregistrer."""
-    with st.expander("🛒 Jouer ce pari sur Winamax et le suivre"):
+    with st.expander("Jouer ce pari sur Winamax et le suivre"):
         st.markdown(
             "Winamax ne laisse pas les autres applis remplir ton panier. "
             "Copie la liste (bouton en haut à droite du cadre), ouvre Winamax et ajoute ces paris :"
         )
         st.code(
-            "\n".join(f'{l["Joueur"]} ({l["Équipe"]} - {l["Adv"]}) : {SLOT[l["kind"]][1][2:]}' for l in legs),
+            "\n".join(f'{l["Joueur"]} ({l["Équipe"]} - {l["Adv"]}) : {SLOT[l["kind"]][1]}' for l in legs),
             language=None,
         )
         st.link_button("Ouvrir Winamax ↗", WINAMAX_URL)
-        st.markdown("**Une fois le pari fait**, note la vraie cote et ta mise pour le suivre dans 📒 Mes paris :")
+        st.markdown("**Une fois le pari fait**, note la vraie cote et ta mise pour le suivre dans Mes paris :")
         c1, c2 = st.columns(2)
         cote = c1.number_input(
             "Cote Winamax", min_value=1.01, max_value=100000.0, value=float(max(round(cote_defaut, 2), 1.01)),
@@ -1419,24 +1470,24 @@ def bet_actions(legs, key, prob, cote_defaut, mise_defaut):
         else:
             st.warning(f"Cote sous la cote juste ({1 / prob:.2f}) : elle paye peu pour le risque. Gain si ça passe : {mise * cote:.2f} €.")
         if comptes_actifs() and not connecte():
-            st.info("Pour enregistrer ce pari, connecte-toi dans 👤 Compte.")
-        elif st.button("📒 J'ai joué ce pari : l'enregistrer", key=f"bs_{key}", type="primary"):
+            st.info("Pour enregistrer ce pari, connecte-toi dans Mon compte.")
+        elif st.button("J'ai joué ce pari : l'enregistrer", key=f"bs_{key}", type="primary"):
             if add_bet(legs, mise, cote):
-                st.success("Enregistré ! Il sera corrigé tout seul à la fin des matchs, dans 📒 Mes paris.")
+                st.success("Enregistré ! Il sera corrigé tout seul à la fin des matchs, dans Mes paris.")
             else:
-                st.info("Ce pari est déjà dans 📒 Mes paris.")
+                st.info("Ce pari est déjà dans Mes paris.")
 
 
 def verdict_cote(p, cote):
     if p * cote >= SEUIL_VALUE:
-        return "🟢 La cote vaut le coup", "Elle paye plus que le risque.", "#3ddc84"
+        return "La cote vaut le coup", "Elle paye plus que le risque.", "#3ddc84"
     if p * cote >= 1:
-        return "🟠 Trop juste", "L'avantage est trop petit, l'appli peut se tromper de quelques %.", "#f5a524"
-    return "🔴 Ne joue pas", "Winamax ne paye pas assez pour le risque.", "#ff6b78"
+        return "Trop juste", "L'avantage est trop petit, l'appli peut se tromper de quelques %.", "#f5a524"
+    return "Ne joue pas", "Winamax ne paye pas assez pour le risque.", "#ff6b78"
 
 
 def je_joue_page(proj):
-    section("🚦 Je joue ou pas ?", "Choisis un joueur, tape la cote Winamax : je te dis si elle vaut le coup.")
+    section("Vérifier une cote", "Choisis un joueur, tape la cote Winamax : je te dis si elle vaut le coup.")
     d = proj.sort_values("Joueur").set_index("id")
     pid = st.selectbox(
         "Joueur (tape son nom)", list(d.index), index=None, placeholder="Cherche un joueur…",
@@ -1454,7 +1505,7 @@ def je_joue_page(proj):
     titre, texte, col = verdict_cote(p, cote)
     rate = round(100 * (1 - p))
     st.markdown(
-        f'<div class="card team" style="--t:{tcolor(r["Équipe"])}">{watermark(r["Équipe"])}<div class="row"><div class="who">'
+        f'<div class="card team" style="--t:{tcolor(r["Équipe"])}"><div class="row"><div class="who">'
         f'{avatar(r["Photo"], r["Équipe"])}<div><div class="name">{esc(r["Joueur"])}</div>{versus(r["Équipe"], r["Adv"], r["home"], extra=mk)}</div></div>'
         f'{ring(100 * p, col)}</div><div class="name" style="margin-top:14px;color:{col}">{titre}</div>'
         f'<div class="hint">{texte} À jouer seulement à partir de <b>{mini:.2f}</b>.</div>'
@@ -1462,11 +1513,11 @@ def je_joue_page(proj):
         unsafe_allow_html=True,
     )
     if r["incertain"]:
-        st.warning("🚑 Ce joueur est incertain (petite blessure). Attends la composition avant de jouer.")
-    st.markdown(f'🧤 **Gardien en face :** {gardien_txt(r["Adv"])}\n\n⏱️ **Temps de jeu :** {toi_txt(r["toi5"], r["toi"])}')
+        st.warning("Ce joueur est incertain (petite blessure). Attends la composition avant de jouer.")
+    st.markdown(f'**Gardien en face :** {gardien_txt(r["Adv"])}\n\n**Temps de jeu :** {toi_txt(r["toi5"], r["toi"])}')
     for eq in (r["Équipe"], r["Adv"]):
         if eq in fatigue:
-            st.markdown(f"😴 **{eq} a joué hier**, donc équipe moins reposée (pour info, le % du joueur n'en tient pas compte).")
+            st.markdown(f"**{eq} a joué hier**, donc équipe moins reposée (pour info, le % du joueur n'en tient pas compte).")
     st.caption(
         "Le gardien et le temps de jeu sont là pour info. Testés sur 4 877 cas de cette saison, "
         "ils n'amélioraient pas les % : ils ne changent donc pas le verdict."
@@ -1492,14 +1543,14 @@ def bilan_par_type(finis):
     types = {}
     for b in comptes:
         n = len(b["legs"])
-        nom = SLOT[b["legs"][0]["kind"]][1] if n == 1 else ("🎰 Combiné de 2 ou 3" if n <= 3 else "🎰 Combiné de 4 et plus")
+        nom = SLOT[b["legs"][0]["kind"]][1] if n == 1 else ("Combiné de 2 ou 3" if n <= 3 else "Combiné de 4 et plus")
         types.setdefault(nom, []).append(b)
     lignes = []
     for nom, bs in types.items():
         mise, gain = sum(b["mise"] for b in bs), sum(b["gain"] for b in bs)
         lignes.append((gain - mise, nom, f'{sum(b["statut"] == "gagné" for b in bs)}/{len(bs)}', mise))
     lignes.sort(reverse=True)
-    section("📊 Bilan par type de pari", "Du plus rentable au moins rentable.")
+    section("Bilan par type de pari", "Du plus rentable au moins rentable.")
     petit_tableau(["Type", "Gagnés", "Misé", "Bilan"], [(nom, g, f"{m:.2f} €", f"{x:+.2f} €") for x, nom, g, m in lignes])
 
     sel = {}
@@ -1540,51 +1591,51 @@ def heure_paris(utc):
 def etat_direct(leg):
     """(état du pari pendant le match, texte)."""
     if leg["statut"] != "en cours":
-        return leg["statut"], f'{ICONES[leg["statut"]]} {leg["detail"]}'
+        return leg["statut"], leg["detail"]
     try:
         b = api_direct(f'/gamecenter/{leg["game_id"]}/boxscore')
     except Exception:
-        return "inconnu", "❔ résultat indisponible, nouvel essai dans une minute"
+        return "inconnu", "résultat indisponible, nouvel essai dans une minute"
     etat = b.get("gameState")
     if b.get("gameScheduleState") in ("PPD", "CNCL"):
-        return "annulé", "↩️ match reporté"
+        return "annulé", "match reporté"
     if etat in ("FUT", "PRE"):
-        return "à venir", f'🕐 commence à {heure_paris(b["startTimeUTC"])}'
+        return "à venir", f'commence à {heure_paris(b["startTimeUTC"])}'
     if leg["kind"] == "autre":
         score = f'{b["awayTeam"].get("score", 0)} - {b["homeTeam"].get("score", 0)}'
         if etat in ("OFF", "FINAL"):
-            return "en cours", f"✍️ match fini ({score}) : note le résultat dans 📒 Mes paris"
-        return "en cours", f"⏳ score {score} · {moment(b)}"
+            return "en cours", f"match fini ({score}) : note le résultat dans Mes paris"
+        return "en cours", f"score {score} · {moment(b)}"
     ok, detail = reussi(leg, b)
     if etat in ("OFF", "FINAL"):
-        return ("annulé", f"↩️ {detail}") if ok is None else (("gagné", f"✅ {detail}") if ok else ("perdu", f"❌ {detail}"))
+        return ("annulé", f"{detail}") if ok is None else (("gagné", f"{detail}") if ok else ("perdu", f"{detail}"))
     if ok is None:
-        return "en cours", f"❔ pas sur la feuille de match · {moment(b)}"
+        return "en cours", f"pas sur la feuille de match · {moment(b)}"
     if leg["kind"] in PARIS_EQUIPE:
-        return "en cours", f'{"👍" if ok else "⏳"} {detail} · {moment(b)}'
-    return ("réussi", f"✅ {detail}") if ok else ("en cours", f"⏳ {detail} · {moment(b)}")
+        return ("en tête" if ok else "en cours"), f"{detail} · {moment(b)}"
+    return ("réussi", f"{detail}") if ok else ("en cours", f"{detail} · {moment(b)}")
 
 
 @st.fragment(run_every=60)
 def direct_page():
-    section("🔴 En direct", "Se met à jour tout seul toutes les minutes. Laisse la page ouverte.")
+    section("En direct", "Se met à jour tout seul toutes les minutes. Laisse la page ouverte.")
     paris = [b for b in load_bets() if b["statut"] == "en cours"]
     st.markdown("**Tes paris en cours**")
     if comptes_actifs() and not connecte():
-        st.info("Connecte-toi dans 👤 Compte pour suivre tes paris ici.")
+        st.info("Connecte-toi dans Mon compte pour suivre tes paris ici.")
     elif not paris:
         st.info("Aucun pari en cours. Enregistre un pari avec « J'ai joué ce pari » pour le suivre ici.")
     for b in reversed(paris):
         etats = [etat_direct(l) for l in b["legs"]]
         noms = [e for e, _ in etats]
         if "perdu" in noms:
-            badge = '<span class="badge b-lose">❌ Perdu</span>'
+            badge = '<span class="badge b-lose">Perdu</span>'
         elif all(e in ("gagné", "réussi", "annulé") for e in noms):
-            badge = '<span class="badge b-win">✅ Tout est bon</span>'
+            badge = '<span class="badge b-win">Tout est bon</span>'
         else:
             faits = sum(e in ("gagné", "réussi") for e in noms)
             badge = f'<span class="badge b-fut">{faits}/{len(noms)} réussi(s)</span>'
-        lignes = "".join(leg_html(l, f'{SLOT[l["kind"]][1]} · {txt}', l["p"] * 100, l["cote"]) for l, (_, txt) in zip(b["legs"], etats))
+        lignes = "".join(leg_html(l, SLOT[l["kind"]][1], l["p"] * 100, l["cote"], e, txt) for l, (e, txt) in zip(b["legs"], etats))
         st.markdown(
             f'<div class="card combo"><div class="row"><span class="muted">{b["mise"]:.2f} € à {b["cote"]:.2f} · '
             f'{b["mise"] * b["cote"]:.2f} € si ça passe</span>{badge}</div>{lignes}</div>',
@@ -1620,20 +1671,20 @@ def direct_page():
             f'<div class="tm"><img src="{logo_url(esc(a["abbrev"]))}" alt=""><span>{esc(a["abbrev"])}</span></div>'
             f'<div class="mid"><div class="score">{score}</div><div style="margin-top:8px"><span class="badge {badge}">{esc(quand)}</span></div></div>'
             f'<div class="tm"><img src="{logo_url(esc(h["abbrev"]))}" alt=""><span>{esc(h["abbrev"])}</span></div></div>'
-            + (f'<div class="why">⚽ {esc(txt)}</div>' if txt else "") + "</div>",
+            + (f'<div class="why">Buteurs : {esc(txt)}</div>' if txt else "") + "</div>",
             unsafe_allow_html=True,
         )
-    st.caption(f"Mis à jour à {datetime.now(PARIS):%H:%M:%S}. Un but peut être annulé par la vidéo : le résultat final est celui de 📒 Mes paris.")
+    st.caption(f"Mis à jour à {datetime.now(PARIS):%H:%M:%S}. Un but peut être annulé par la vidéo : le résultat final est celui de Mes paris.")
 
 
 # ----------------------------------------------------------------------------
 # Équipes
 # ----------------------------------------------------------------------------
 def equipes_page(games):
-    section("🏒 Équipes", "Les chances de victoire de chaque équipe, avec la cote à partir de laquelle ça vaut le coup.")
+    section("Équipes", "Les chances de victoire de chaque équipe, avec la cote à partir de laquelle ça vaut le coup.")
     a_venir = [g for g in games if g.get("gameState") in ("FUT", "PRE")]
     if not a_venir:
-        st.info("Tous les matchs de ce jour ont commencé ou sont finis. Choisis « Demain » dans ⚙️ Réglages.")
+        st.info("Tous les matchs de ce jour ont commencé ou sont finis. Choisis « Demain » dans « Jour et réglages ».")
         return
     cl = classement()
     if not cl:
@@ -1650,7 +1701,7 @@ def equipes_page(games):
 
         def cote_equipe(ab):
             x = cl[ab]
-            repos = "<br>😴 a joué hier" if ab in fatigue else ""
+            repos = "<br>a joué hier" if ab in fatigue else ""
             return (
                 f'<div class="tm"><img src="{logo_url(esc(ab))}" alt=""><span>{esc(ab)}</span>'
                 f'<div class="muted">{x["wins"]} V · {x["losses"] + x["otLosses"]} D{repos}</div></div>'
@@ -1672,7 +1723,7 @@ def equipes_page(games):
         )
 
     if calculs:
-        section("🚦 Vérifie la cote d'une équipe")
+        section("Vérifie la cote d'une équipe")
         c1, c2 = st.columns(2)
         m = c1.selectbox("Match", list(calculs), key="eq_match")
         g, c = calculs[m]
@@ -1684,7 +1735,7 @@ def equipes_page(games):
             p = c[eq][kind]
             titre, texte, col = verdict_cote(p, cote)
             st.markdown(
-                f'<div class="card team" style="--t:{tcolor(eq)}">{watermark(eq)}<div class="row"><div><div class="name">{esc(eq)}</div>'
+                f'<div class="card team" style="--t:{tcolor(eq)}"><div class="row"><div><div class="name">{esc(eq)}</div>'
                 f'<div class="vs">{esc(SLOT[kind][1])}</div></div>{ring(100 * p, col)}</div>'
                 f'<div class="name" style="margin-top:14px;color:{col}">{titre}</div>'
                 f'<div class="hint">{texte} À jouer seulement à partir de <b>{SEUIL_VALUE / p:.2f}</b>.</div>'
@@ -1699,15 +1750,15 @@ def equipes_page(games):
             }
             bet_actions([make_leg(r, kind, p, cote)], f"eq_{g['id']}_{eq}_{kind}_{cote}", p, cote, 1.0)
 
-    with st.expander("🔍 Est-ce que ces % sont fiables ?"):
+    with st.expander("Est-ce que ces % sont fiables ?"):
         st.markdown(
             "Vérifiés sur 499 matchs de cette saison (prolongation incluse) :\n\n"
             "| L'appli donnait le favori | Matchs | Annoncé | En vrai |\n|---|---|---|---|\n"
             + "\n".join(f"| {n} | {k} | {a:.0f} % | {v:.0f} % |" for n, k, a, v in FIABILITE_EQ)
         )
         st.caption(
-            "Sous 55 %, c'est du pile ou face. 😴 La fatigue compte ici : sur 355 matchs, une équipe qui avait joué la veille contre une équipe "
-            "reposée n'a gagné que 41 % du temps. Les blessés et le gardien ne sont pas pris en compte : regarde 🏠 Matchs. "
+            "Sous 55 %, c'est du pile ou face. La fatigue compte ici : sur 355 matchs, une équipe qui avait joué la veille contre une équipe "
+            "reposée n'a gagné que 41 % du temps. Les blessés et le gardien ne sont pas pris en compte : regarde Matchs du jour. "
             "Je ne donne pas de % sur le nombre de buts (plus ou moins de 5,5) : testé, l'appli ne faisait pas mieux que le hasard."
         )
 
@@ -1738,9 +1789,9 @@ def paris_ia_du(d):
         return []
     proj["game_id"], proj["incertain"] = proj["Équipe"].map(ids), False
     out = []
-    for titre, _, pcol, kind, _, r in ai_picks(proj):
+    for titre, _, pcol, kind, r in ai_picks(proj):
         out.append((titre, make_leg(r, kind, r[pcol] / 100)))
-    out += [("🎰 Combiné", make_leg(r, "point", r["p_point"] / 100)) for r in ai_combo(proj)]
+    out += [("Combiné", make_leg(r, "point", r["p_point"] / 100)) for r in ai_combo(proj)]
     for _, l in out:
         ok, l["detail"] = reussi(l, feuilles[l["game_id"]])
         l["statut"] = "gagné" if ok else "perdu"
@@ -1748,7 +1799,7 @@ def paris_ia_du(d):
 
 
 def resultats_ia_page():
-    section("🧾 Résultats de l'IA", "Ses paris des jours passés, comparés à ce qui s'est vraiment passé. Compte 1 à 2 minutes au premier chargement.")
+    section("Résultats de l'IA", "Ses paris des jours passés, comparés à ce qui s'est vraiment passé. Compte 1 à 2 minutes au premier chargement.")
     choix = nav(["Hier", "Avant-hier", "7 derniers jours"], "ia_jours")
     n = {"Hier": [1], "Avant-hier": [2], "7 derniers jours": list(range(1, 8))}[choix]
     if len(n) > 1 and not st.toggle("Charger les 7 jours (2 à 3 minutes la première fois)", key="ia_7"):
@@ -1761,8 +1812,8 @@ def resultats_ia_page():
             rates += 1
             continue
         if res:
-            combi = [l for t, l in res if t == "🎰 Combiné"]
-            tous += [l for t, l in res if t != "🎰 Combiné"]
+            combi = [l for t, l in res if t == "Combiné"]
+            tous += [l for t, l in res if t != "Combiné"]
             if len(combi) >= 2:
                 combis.append(all(l["statut"] == "gagné" for l in combi))
             detail.append((d, res))
@@ -1776,7 +1827,7 @@ def resultats_ia_page():
     tuiles([(f"{ok}/{len(tous)}", "paris réussis"), (f"{attendu:.1f}".replace(".0", ""), "réussites prévues"), (f"{sum(combis)}/{len(combis)}", "combinés réussis")])
     for d, res in detail:
         lignes = "".join(
-            leg_html(l, f'{t} · {SLOT[l["kind"]][1]} · {ICONES[l["statut"]]} {l["detail"]}', l["p"] * 100) for t, l in res
+            leg_html(l, t if t.startswith(SLOT[l["kind"]][1]) else f'{t} · {SLOT[l["kind"]][1]}', l["p"] * 100, None, l["statut"], l["detail"]) for t, l in res
         )
         st.markdown(f'<div class="card combo"><span class="name">Matchs du {d:%d/%m}</span>{lignes}</div>', unsafe_allow_html=True)
     st.caption(
@@ -1807,7 +1858,7 @@ def ajouter_pari():
     if msg := st.session_state.pop("aj_msg", None):
         st.success(msg)
     legs = st.session_state.setdefault("aj_legs", [])
-    with st.expander("➕ Ajouter un pari déjà fait sur Winamax", expanded=bool(legs)):
+    with st.expander("Ajouter un pari déjà fait sur Winamax", expanded=bool(legs)):
         matchs = [
             (d, g)
             for d in (today_nhl, today_nhl + timedelta(days=1), today_nhl - timedelta(days=1))
@@ -1855,7 +1906,7 @@ def ajouter_pari():
             "Cote Winamax de cette sélection", min_value=1.01, max_value=1000.0, value=None, step=0.05, format="%.2f",
             placeholder="ex. 2.60", key=f"aj_cote_{n}",
         )
-        if st.button("➕ Ajouter cette sélection", key="aj_plus", type="secondary" if legs else "primary"):
+        if st.button("Ajouter cette sélection", key="aj_plus", type="secondary" if legs else "primary"):
             if cote is None or (kind == "autre" and not nom) or (kind in ("but", "passe", "point") and not joueur):
                 st.warning("Il manque le joueur, le texte du pari ou la cote.")
             else:
@@ -1882,12 +1933,12 @@ def ajouter_pari():
                 "Cote totale", min_value=1.01, max_value=100000.0, value=float(round(math.prod(l["cote"] for l in legs), 2)),
                 step=0.05, format="%.2f", key=f"aj_total_{n}", help="Corrige-la si Winamax affiche une autre cote.",
             )
-            if st.button("📒 Enregistrer ce pari", key="aj_ok", type="primary"):
+            if st.button("Enregistrer ce pari", key="aj_ok", type="primary"):
                 if mise is None:
                     st.warning("Écris ta mise.")
                 elif add_bet(legs, mise, total):
                     st.session_state["aj_legs"], st.session_state["aj_n"] = [], n + 1
-                    st.session_state["aj_msg"] = "Pari enregistré ! Suis-le dans 🔴 Direct."
+                    st.session_state["aj_msg"] = "Pari enregistré ! Suis-le dans En direct."
                     st.rerun()
                 else:
                     st.info("Ce pari est déjà enregistré.")
@@ -1897,7 +1948,7 @@ def ajouter_pari():
 
 
 def mes_paris_page():
-    section("📒 Mes paris", "Corrigés tout seuls quand les matchs sont finis.")
+    section("Mes paris", "Corrigés tout seuls quand les matchs sont finis.")
     bets = load_bets()
     if any(b["statut"] == "en cours" for b in bets):
         with st.spinner("Vérification des résultats…"):
@@ -1906,7 +1957,7 @@ def mes_paris_page():
     ajouter_pari()
 
     if not bets:
-        st.info("Aucun pari enregistré. Ouvre « ➕ Ajouter un pari déjà fait » juste au-dessus, ou « 🛒 Jouer ce pari » dans 🎰 Combiné et 🎯 Paris.")
+        st.info("Aucun pari enregistré. Ouvre « Ajouter un pari déjà fait » juste au-dessus, ou « Jouer ce pari » dans Combiné et Sélections IA.")
     else:
         finis = [b for b in bets if b["statut"] != "en cours"]
         en_cours = [b for b in bets if b["statut"] == "en cours"]
@@ -1926,15 +1977,15 @@ def mes_paris_page():
         if not liste:
             st.info("Rien ici pour l'instant.")
         badges = {
-            "en cours": '<span class="badge b-fut">⏳ En cours</span>',
-            "gagné": '<span class="badge b-win">✅ Gagné</span>',
-            "perdu": '<span class="badge b-lose">❌ Perdu</span>',
-            "remboursé": '<span class="badge b-end">↩️ Remboursé</span>',
+            "en cours": '<span class="badge b-fut">En cours</span>',
+            "gagné": '<span class="badge b-win">Gagné</span>',
+            "perdu": '<span class="badge b-lose">Perdu</span>',
+            "remboursé": '<span class="badge b-end">Remboursé</span>',
         }
         for b in reversed(liste):
             lignes = "".join(
                 leg_html(
-                    l, f'{SLOT[l["kind"]][1]} · {ICONES[l["statut"]]} {l["detail"]}'.rstrip(), l["p"] * 100, l["cote"]
+                    l, SLOT[l["kind"]][1], l["p"] * 100, l["cote"], None if l["statut"] == "en cours" else l["statut"], l["detail"]
                 )
                 for l in b["legs"]
             )
@@ -1954,20 +2005,20 @@ def mes_paris_page():
             )
             for i, l in enumerate(b["legs"]):
                 if l["kind"] == "autre" and l["statut"] == "en cours" and b["statut"] == "en cours":
-                    st.markdown(f'✍️ **{l["Joueur"]}** : quand le match est fini, note le résultat.')
-                    for c, txt, statut in zip(st.columns(3), ("✅ Gagné", "❌ Perdu", "↩️ Annulé"), ("gagné", "perdu", "annulé")):
+                    st.markdown(f'**{l["Joueur"]}** : quand le match est fini, note le résultat.')
+                    for c, txt, statut in zip(st.columns(3), ("Gagné", "Perdu", "Annulé"), ("gagné", "perdu", "annulé")):
                         if c.button(txt, key=f'man_{b["id"]}_{i}_{statut}'):
                             l["statut"] = statut
                             settle_bet(b)
                             save_bets(bets)
                             st.rerun()
-            if st.button("🗑️ Supprimer ce pari", key=f'del_{b["id"]}'):
+            if st.button("Supprimer ce pari", key=f'del_{b["id"]}'):
                 save_bets([x for x in load_bets() if x["id"] != b["id"]])
                 st.rerun()
         if any(l["statut"] == "annulé" for b in bets for l in b["legs"]):
-            st.caption("↩️ Joueur absent ou match reporté : Winamax compte en général la sélection à cote 1. Vérifie le gain sur Winamax.")
+            st.caption("Joueur absent ou match reporté : Winamax compte en général la sélection à cote 1. Vérifie le gain sur Winamax.")
 
-    with st.expander("💾 Sauvegarde"):
+    with st.expander("Sauvegarde"):
         st.caption(
             "Tes paris sont gardés dans ton compte. Tu peux aussi en télécharger une copie." if comptes_actifs() else
             "Sur un hébergement gratuit (Streamlit Cloud), le fichier des paris peut être effacé quand l'appli redémarre. "
@@ -1994,11 +2045,11 @@ def mes_paris_page():
 
 def face_a_face_page(rows, logs, games):
     section(
-        "🆚 Face à face",
+        "Face à face",
         "Ce que chaque joueur a fait uniquement contre l'équipe d'en face, sur leurs dernières rencontres.",
     )
     if not games:
-        st.info("Aucun match ce jour-là. Change le jour dans ⚙️ Réglages.")
+        st.info("Aucun match ce jour-là. Change le jour dans « Jour et réglages ».")
         return
     noms = [f'{g["awayTeam"]["abbrev"]} @ {g["homeTeam"]["abbrev"]}' for g in games]
     choix = st.selectbox("Match", noms)
@@ -2046,7 +2097,7 @@ def face_a_face_page(rows, logs, games):
         for i, (r, s) in enumerate(items, start=1):
             moy_saison = r[cfg["season"]] / max(r["GP"], 1)
             unite = "tirs" if cfg["key"] == "shots" else cfg["unit"]
-            fleche = "🔺" if s["avg"] > moy_saison * 1.15 else ("🔻" if s["avg"] < moy_saison * 0.85 else "＝")
+            fleche = "↑" if s["avg"] > moy_saison * 1.15 else ("↓" if s["avg"] < moy_saison * 0.85 else "=")
             dernier = h2h[r["id"]][0].get("gameDate", "")[:4]
             note = (
                 f"{s['avg']:.2f} {unite}/match contre {opp} {fleche} "
@@ -2167,8 +2218,8 @@ def choisir_joueur(label, exemple, key):
 
 
 def recherche_page():
-    section("🔎 Recherche", "Tape le nom d'un joueur NHL, même s'il ne joue pas ce soir, puis valide.")
-    comparer = nav(["Un joueur", "⚖️ Comparer 2 joueurs"], "rech_mode") != "Un joueur"
+    section("Recherche", "Tape le nom d'un joueur NHL, même s'il ne joue pas ce soir, puis valide.")
+    comparer = nav(["Un joueur", "Comparer 2 joueurs"], "rech_mode") != "Un joueur"
     try:
         if not comparer:
             if j := choisir_joueur("Nom du joueur", "McDavid", "rech_nom"):
@@ -2193,7 +2244,7 @@ def recherche_page():
 
 
 def chances_du_jour(joueurs, logs_):
-    """% de ce soir, les mêmes que dans 🎯 Paris. Vide si le joueur ne joue pas ou n'a pas de vraie saison passée."""
+    """% de ce soir, les mêmes que dans Sélections IA. Vide si le joueur ne joue pas ou n'a pas de vraie saison passée."""
     a_venir = games_map([g for g in games if g.get("gameState") in ("FUT", "PRE")])
     rows = [
         {"id": int(j["playerId"]), "Joueur": j["name"], "Équipe": j.get("teamAbbrev"), "Pos": j.get("positionCode"), "Photo": ""}
@@ -2227,7 +2278,7 @@ def comparer_joueurs(j1, j2):
         team = f.get("currentTeamAbbrev")
         sous = versus(team, *gmap[team]) if team in gmap else f'<div class="vs">{esc(team or "Sans équipe")}</div>'
         etat = (blesses() or {}).get((team, cle_nom(j["name"])))
-        alerte = f'<div class="why">🚑 {"Incertain" if etat[1] == "Day-To-Day" else "Blessé / absent"}</div>' if etat else ""
+        alerte = f'<div class="why alerte">{"Incertain" if etat[1] == "Day-To-Day" else "Blessé / absent"}</div>' if etat else ""
         c.markdown(
             f'<div class="card team" style="--t:{tcolor(team)}"><div class="who">{avatar(f.get("headshot"), team, small=True) if team else ""}'
             f'<div><div class="name">{esc(j["name"])}</div>{sous}</div></div>'
@@ -2257,14 +2308,14 @@ def comparer_joueurs(j1, j2):
             ("Points/match", par_match("points"), "{:.2f}", True),
             ("Tirs/match", par_match("shots"), "{:.1f}", True),
             ("Minutes/match", [minutes(logs_[i]) for i in ids], "{:.1f}", True),
-            ("A marqué (10 derniers)", reussite("⚽ Buteurs", 10), "{:.0f} %", True),
-            ("A fait une passe (10 derniers)", reussite("🎯 Passeurs", 10), "{:.0f} %", True),
-            ("A pris un point (10 derniers)", reussite("⭐ Points", 10), "{:.0f} %", True),
+            ("A marqué (10 derniers)", reussite("Buteurs", 10), "{:.0f} %", True),
+            ("A fait une passe (10 derniers)", reussite("Passeurs", 10), "{:.0f} %", True),
+            ("A pris un point (10 derniers)", reussite("Points", 10), "{:.0f} %", True),
         ]
         ch = chances_du_jour(js, logs_)
         if ch:
             for nom, col in (("Chance de marquer", "p_but"), ("Chance de passe", "p_passe"), ("Chance de point", "p_point")):
-                lignes.append((f"🎯 {nom}, prochain match", [ch.get(i, {}).get(col) for i in ids], "{:.0f} %", True))
+                lignes.append((f"{nom}, prochain match", [ch.get(i, {}).get(col) for i in ids], "{:.0f} %", True))
 
     def cellule(vals, k, fmt, haut):
         if vals[k] is None:
@@ -2285,7 +2336,7 @@ def comparer_joueurs(j1, j2):
     )
     note = "Le meilleur des deux est en vert. Les 10 derniers matchs montrent la forme, mais ne prédisent pas bien le prochain match."
     if not gardien:
-        note += " Pour choisir, regarde surtout les lignes 🎯 (affichées si le joueur a un match à venir et assez joué la saison passée)."
+        note += " Pour choisir, regarde surtout les lignes « Chance » (affichées si le joueur a un match à venir et assez joué la saison passée)."
     st.caption(note)
 
 
@@ -2311,10 +2362,10 @@ def fiche_joueur(nom, pid):
     alerte = ""
     b = (blesses() or {}).get((team, cle_nom(nom)))
     if b:
-        alerte = f'<div class="why">🚑 {"Incertain" if b[1] == "Day-To-Day" else "Blessé / absent"}</div>'
+        alerte = f'<div class="why alerte">{"Incertain" if b[1] == "Day-To-Day" else "Blessé / absent"}</div>'
     photo = avatar(p.get("headshot"), team) if team else ""
     st.markdown(
-        f'<div class="card team" style="--t:{tcolor(team)}">{watermark(team) if team else ""}'
+        f'<div class="card team" style="--t:{tcolor(team)}">'
         f'<div class="who">{photo}<div><div class="name">{esc(nom)}</div>{sous}</div></div>{alerte}</div>',
         unsafe_allow_html=True,
     )
@@ -2351,7 +2402,7 @@ def fiche_joueur(nom, pid):
                 unsafe_allow_html=True,
             )
         else:
-            cfg = CATS[nav(list(CATS), "rech_cat", default="⭐ Points")]
+            cfg = CATS[nav(list(CATS), "rech_cat", default="Points")]
             s, tous = stats_for(log, cfg, n), stats_for(log, cfg, len(log))
             quoi = "3+ tirs" if cfg["key"] == "shots" else f'Au moins 1 {cfg["unit"]}'
             st.markdown(
@@ -2365,7 +2416,7 @@ def fiche_joueur(nom, pid):
 
         if team in gmap and en_cours and not gardien:
             opp = gmap[team][0]
-            section(f"🆚 Contre {opp}", "Son adversaire du jour choisi dans ⚙️ Réglages, sur leurs 10 dernières rencontres au maximum.")
+            section(f"Contre {opp}", "Son adversaire du jour choisi dans « Jour et réglages », sur leurs 10 dernières rencontres au maximum.")
             h2h, manquants = load_h2h([({"id": pid}, opp)], {pid: log}, saison_de(jour))
             vs = h2h[pid]
             if manquants:
@@ -2410,7 +2461,7 @@ def combo_card(legs):
     prob = math.prod(r["p_point"] / 100 for r in legs)
     lines = "".join(leg_html(r, "1+ point", r["p_point"]) for r in legs)
     st.markdown(
-        f'<div class="card combo"><div class="row"><span class="name">🎟️ Combiné du soir</span>'
+        f'<div class="card combo"><div class="row"><span class="name">Combiné du soir</span>'
         f'<span class="muted">{len(legs)} matchs différents</span></div>{lines}'
         f'<div class="total"><div class="ok"><b>{fmt_pct(prob)}</b>chance de tout réussir</div>'
         f'<div><b>{1 / prob:.2f}</b>cote juste</div></div></div>',
@@ -2420,7 +2471,7 @@ def combo_card(legs):
 
 def ticket_builder(proj, games):
     section(
-        "🧩 Construis ton ticket par match",
+        "Construis ton ticket par match",
         "Choisis le type de pari (ex. 2 buteurs, 1 buteur + 1 passeur). L'IA place les meilleurs joueurs, tu peux les changer.",
     )
     names = list(TEMPLATES)
@@ -2479,16 +2530,16 @@ def ticket_builder(proj, games):
     extra = ""
     if cote_w > 1:
         ev = prob * cote_w - 1
-        verdict = "✅ Value : la cote paye plus que le risque" if ev > 0 else "❌ Cote trop basse par rapport au risque"
+        verdict = "Value : la cote paye plus que le risque" if ev > 0 else "Cote trop basse par rapport au risque"
         extra = (
             f'<div class="hint">Gain potentiel <b>{mise * cote_w:.2f} €</b> pour {mise:.0f} € misés · '
             f'gain moyen {ev * 100:+.0f}%<br>{verdict}</div>'
         )
     else:
         extra = f'<div class="hint">Si Winamax paye plus de <b>{1 / prob:.2f}</b>, c\'est une value. Tape la cote pour vérifier.</div>'
-    risque = '<div class="hint">⚠️ Ticket très risqué : peu de chances de tout réussir.</div>' if prob < 0.05 else ""
+    risque = '<div class="hint">Ticket très risqué : peu de chances de tout réussir.</div>' if prob < 0.05 else ""
     st.markdown(
-        f'<div class="card ticket"><div class="muted">🎫 Ton ticket · {len(all_legs)} sélection(s)</div>'
+        f'<div class="card ticket"><div class="muted">Ton ticket · {len(all_legs)} sélection(s)</div>'
         f'<div class="row" style="margin-top:6px"><div><b style="font-size:1.1rem">Cote juste {1 / prob:.2f}</b>'
         f'<div class="muted">Chance de tout réussir ≈ {prob * 100:.1f}%</div></div>'
         f'<div class="big">{prob * 100:.0f}%<small>réussite</small></div></div>{extra}{risque}</div>',
@@ -2507,7 +2558,13 @@ def ticket_builder(proj, games):
 # En-tête + réglages
 # ----------------------------------------------------------------------------
 today_nhl = datetime.now(NY).date()
-with st.expander("⚙️ Réglages (jour, équipes…)"):
+zone_entete = st.container()
+page = menu()
+# en changeant de page, on cache l'ancienne au lieu de la laisser en gris pendant le chargement
+change = st.session_state.get("_page_vue") not in (None, page)
+st.session_state["_page_vue"] = page
+st.markdown('<style>[data-testid="stMain"] [data-stale="true"]{display:none}</style>' if change else "<style></style>", unsafe_allow_html=True)
+with st.expander("Jour et réglages"):
     jour_choix = st.radio("Jour des matchs", ["Hier", "Ce soir", "Demain", "Autre date"], index=1, horizontal=True)
     if jour_choix == "Autre date":
         jour = st.date_input("Date (date NHL)", value=today_nhl)
@@ -2515,7 +2572,7 @@ with st.expander("⚙️ Réglages (jour, équipes…)"):
         jour = today_nhl + timedelta(days={"Hier": -1, "Ce soir": 0, "Demain": 1}[jour_choix])
     top_k = st.slider("Joueurs analysés par équipe", 6, 20, 12, help="Les meilleurs de l'équipe aux points")
     toutes = st.checkbox("Analyser toutes les équipes (plus lent)", value=False)
-    if (not comptes_actifs() or est_admin()) and st.button("🔄 Rafraîchir les données"):
+    if (not comptes_actifs() or est_admin()) and st.button("Rafraîchir les données"):
         st.cache_data.clear()
         st.rerun()
 
@@ -2523,25 +2580,27 @@ games = games_of_day(jour)
 gmap = games_map(games)
 fatigue = equipes_fatiguees(jour)
 
-affiches = "".join(
-    f'<span><img src="{logo_url(g["awayTeam"]["abbrev"])}" alt="{g["awayTeam"]["abbrev"]}">@'
-    f'<img src="{logo_url(g["homeTeam"]["abbrev"])}" alt="{g["homeTeam"]["abbrev"]}"></span>'
-    for g in games
-)
-st.markdown(
-    f'<div class="hero"><div class="t">NHL Paris</div>'
-    f'<div class="s">{len(games)} matchs le {jour.strftime("%d/%m")} (date NHL) · mis à jour à {datetime.now(PARIS):%H:%M}</div>'
-    f'<div class="strip">{affiches}</div></div>',
+
+def affiche(g):
+    a, h = g["awayTeam"], g["homeTeam"]
+    if a.get("score") is not None and h.get("score") is not None:
+        milieu = f'{a["score"]} - {h["score"]}'
+    else:
+        milieu = heure_paris(g["startTimeUTC"])
+    return (
+        f'<span><img src="{logo_url(a["abbrev"])}" alt="">{esc(a["abbrev"])}<b>{milieu}</b>'
+        f'{esc(h["abbrev"])}<img src="{logo_url(h["abbrev"])}" alt=""></span>'
+    )
+
+
+zone_entete.markdown(
+    f'<div class="hero"><div class="row"><div class="t">NHL <em>Paris</em></div>'
+    f'<div class="s">{jour.strftime("%d/%m/%Y")} · {len(games)} match{"s" if len(games) > 1 else ""}</div></div>'
+    f'<div class="strip">{"".join(affiche(g) for g in games)}</div></div>',
     unsafe_allow_html=True,
 )
-
-page = nav(
-    ["🏠 Matchs", "🔴 Direct", "🔎 Recherche", "🔥 Joueurs", "🏒 Équipes", "🆚 Face à face", "🚦 Je joue ?", "🎯 Paris", "🎰 Combiné",
-     "🧾 Résultats IA", "📒 Mes paris", "⭐ Favoris"] + (["👤 Compte"] if comptes_actifs() else []),
-    "page",
-)
 controler_acces(page)
-if page == "👤 Compte":
+if page == "Mon compte":
     compte_page()
     st.stop()
 
@@ -2562,33 +2621,35 @@ def tag_of(team):
 # ----------------------------------------------------------------------------
 # Page : Matchs
 # ----------------------------------------------------------------------------
-if page == "🏠 Matchs":
+if page == "Matchs du jour":
     section("Matchs du jour", "Données rafraîchies automatiquement toutes les 10 minutes.")
     if not games:
-        st.info("Aucun match ce jour-là. Change le jour dans ⚙️ Réglages.")
-    for g in games:
-        game_card(g)
+        st.info("Aucun match ce jour-là. Change le jour dans « Jour et réglages ».")
+    for i in range(0, len(games), 2):  # par paires : l'ordre des heures est gardé sur téléphone
+        for c, g in zip(st.columns(2), games[i : i + 2]):
+            with c:
+                game_card(g)
     if games:
-        st.caption("Va dans 🔥 Joueurs pour voir qui est en forme, 🎯 Paris pour les suggestions, ou 🎰 Combiné pour demander une cote.")
+        st.caption("Va dans Classement pour voir qui est en forme, Sélections IA pour les suggestions, ou Combiné pour demander une cote.")
     st.stop()
 
-if page == "📒 Mes paris":
+if page == "Mes paris":
     mes_paris_page()
     st.stop()
 
-if page == "🔎 Recherche":
+if page == "Recherche":
     recherche_page()
     st.stop()
 
-if page == "🔴 Direct":
+if page == "En direct":
     direct_page()
     st.stop()
 
-if page == "🏒 Équipes":
+if page == "Équipes":
     equipes_page(games)
     st.stop()
 
-if page == "🧾 Résultats IA":
+if page == "Résultats IA":
     resultats_ia_page()
     st.stop()
 
@@ -2601,14 +2662,14 @@ if manquants or not rows:
     st.warning(f"L'API NHL n'a pas tout envoyé ({manquants} joueurs manquants). Recharge la page dans une minute.")
 favs = load_favs()
 
-if page == "🆚 Face à face":
+if page == "Face à face":
     face_a_face_page(rows, logs, games)
     st.stop()
 
 # ----------------------------------------------------------------------------
 # Page : Joueurs
 # ----------------------------------------------------------------------------
-if page == "🔥 Joueurs":
+if page == "Classement":
     section("Classement des joueurs", "Choisis la catégorie et la période : chaque barre est un match, verte si le joueur a réussi.")
     cat = nav(list(CATS), "cat")
     cfg = CATS[cat]
@@ -2664,10 +2725,10 @@ if page == "🔥 Joueurs":
 # ----------------------------------------------------------------------------
 # Pages : Paris et Combiné (seulement les matchs pas encore commencés)
 # ----------------------------------------------------------------------------
-elif page in ("🚦 Je joue ?", "🎯 Paris", "🎰 Combiné"):
+elif page in ("Vérifier une cote", "Sélections IA", "Combiné"):
     a_venir = [g for g in games if g.get("gameState") in ("FUT", "PRE")]
     if not a_venir:
-        st.info("Tous les matchs de ce jour ont commencé ou sont finis. Choisis « Demain » dans ⚙️ Réglages.")
+        st.info("Tous les matchs de ce jour ont commencé ou sont finis. Choisis « Demain » dans « Jour et réglages ».")
         st.stop()
     proj = projections(rows, logs, games_map(a_venir))
     if proj.empty:
@@ -2677,30 +2738,30 @@ elif page in ("🚦 Je joue ?", "🎯 Paris", "🎰 Combiné"):
 
     bl = blesses()
     if bl is None:
-        st.warning("🚑 Impossible de vérifier les blessés pour le moment. Regarde les compositions avant de jouer.")
+        st.warning("Impossible de vérifier les blessés pour le moment. Regarde les compositions avant de jouer.")
     statut = [(bl or {}).get((e, cle_nom(j)), ("", ""))[1] for e, j in zip(proj["Équipe"], proj["Joueur"])]
     proj["incertain"] = [s == "Day-To-Day" for s in statut]
     absent = pd.Series([bool(s) and s != "Day-To-Day" for s in statut], index=proj.index)
     if absent.any():
-        st.caption("🚑 Absents retirés : " + ", ".join(f"{j} ({e})" for j, e in zip(proj.loc[absent, "Joueur"], proj.loc[absent, "Équipe"])))
+        st.caption("Absents retirés : " + ", ".join(f"{j} ({e})" for j, e in zip(proj.loc[absent, "Joueur"], proj.loc[absent, "Équipe"])))
         proj = proj[~absent].reset_index(drop=True)
     if len(a_venir) < len(games):
         st.caption(f"{len(games) - len(a_venir)} match(s) déjà commencé(s) ou fini(s) : leurs joueurs ne sont pas proposés.")
 
-    if page == "🚦 Je joue ?":
+    if page == "Vérifier une cote":
         je_joue_page(proj)
         fiabilite()
         st.stop()
 
-    if page == "🎰 Combiné":
+    if page == "Combiné":
         combo_page(proj, a_venir)
         fiabilite()
         st.stop()
 
-    section("🤖 Les paris de l'IA", "Calculés avec cette saison, la saison passée, la défense adverse et le domicile. Ouvre 🛒 sous un pari pour l'ajouter à 📒 Mes paris.")
+    section("Sélections IA", "Calculés avec cette saison, la saison passée, la défense adverse et le domicile. Ouvre « Jouer ce pari » sous une sélection pour la suivre.")
     fiabilite()
-    for titre, marche, pcol, kind, color, row in ai_picks(proj):
-        ai_card(titre, marche, pcol, kind, color, row)
+    for titre, marche, pcol, kind, row in ai_picks(proj):
+        ai_card(titre, marche, pcol, kind, row)
         leg = make_leg(row, kind, row[pcol] / 100)
         bet_actions([leg], f'ia_{leg["id"]}_{kind}', leg["p"], leg["cote"], 1.0)
 
@@ -2717,7 +2778,7 @@ elif page in ("🚦 Je joue ?", "🎯 Paris", "🎰 Combiné"):
 
     ticket_builder(proj, a_venir)
 
-    with st.expander("🧠 Analyse rédigée par Claude"):
+    with st.expander("Analyse rédigée par Claude"):
         if st.button("Demander à Claude"):
             try:
                 key = os.environ.get("ANTHROPIC_API_KEY") or st.secrets.get("ANTHROPIC_API_KEY", None)
@@ -2752,7 +2813,7 @@ elif page in ("🚦 Je joue ?", "🎯 Paris", "🎰 Combiné"):
                 except Exception as e:
                     st.error(f"Erreur : {e}")
 
-    section("🧾 Mode expert : cotes Winamax par joueur", "Choisis un marché, coche tes paris, tape la cote Winamax : l'appli calcule la value.")
+    section("Mode expert : cotes Winamax par joueur", "Choisis un marché, coche tes paris, tape la cote Winamax : l'appli calcule la value.")
     mk = nav(list(MARKETS), "mk")
     pcol, fcol, pdef = MARKETS[mk]
     c1, c2 = st.columns(2)
@@ -2780,7 +2841,7 @@ elif page in ("🚦 Je joue ?", "🎯 Paris", "🎰 Combiné"):
             hide_index=True,
             disabled=["Joueur", "Match", "Proba %", "Cote juste", "Forme L5"],
             column_config={
-                "Ajouter": st.column_config.CheckboxColumn("✅"),
+                "Ajouter": st.column_config.CheckboxColumn("Choisir"),
                 "Cote Winamax": st.column_config.NumberColumn(
                     "Cote Winamax", min_value=1.01, max_value=100.0, step=0.05, format="%.2f"
                 ),
@@ -2792,7 +2853,7 @@ elif page in ("🚦 Je joue ?", "🎯 Paris", "🎰 Combiné"):
 
         val = res[res["Cote Winamax"].notna() & (res["EV"] > 0)].sort_values("EV", ascending=False)
         if len(val):
-            section("✅ Value détectée avec tes cotes")
+            section("Value détectée avec tes cotes")
             v = val[["Joueur", "Match", "Proba %", "Cote Winamax"]].copy()
             v["Gain moyen / 1 €"] = (val["EV"] * 100).round(0).astype(int).astype(str) + " %"
             st.dataframe(v, hide_index=True)
@@ -2809,7 +2870,7 @@ elif page in ("🚦 Je joue ?", "🎯 Paris", "🎰 Combiné"):
                 proba_t = float((avec_cote["Proba %"] / 100).prod())
                 ev_t = proba_t * cote_t - 1
                 st.markdown(
-                    f'<div class="card ticket"><div class="muted">🎫 Ton ticket · {len(avec_cote)} sélection(s)</div>'
+                    f'<div class="card ticket"><div class="muted">Ton ticket · {len(avec_cote)} sélection(s)</div>'
                     f'<div class="row" style="margin-top:6px"><div><b style="font-size:1.15rem">Cote combinée {cote_t:.2f}</b>'
                     f'<div class="muted">Chance de réussite ≈ {proba_t * 100:.1f}%</div></div>'
                     f'<div class="big">{ev_t * 100:+.0f}%<small>gain moyen / 1 €</small></div></div>'
@@ -2821,7 +2882,7 @@ elif page in ("🚦 Je joue ?", "🎯 Paris", "🎰 Combiné"):
                         "Un combiné multiplie aussi les risques. Les joueurs d'un même match sont corrélés, "
                         "donc la proba réelle peut différer."
                     )
-                kind_mk = {"⚽ Buteur": "but", "🎯 Passeur": "passe", "⭐ 1+ point": "point"}[mk]
+                kind_mk = {"Buteur": "but", "Passeur": "passe", "1+ point": "point"}[mk]
                 exp_legs = [
                     make_leg(d.loc[i], kind_mk, avec_cote.loc[i, "Proba %"] / 100, avec_cote.loc[i, "Cote Winamax"])
                     for i in avec_cote.index
