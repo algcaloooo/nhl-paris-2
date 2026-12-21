@@ -1,5 +1,5 @@
 """
-NHL PARIS v9.1 : ajout d'un pari déjà fait, direct, équipes, résultats de l'IA, bilan par type, comparateur, recherche de joueur, chargement régulier, je joue ou pas, blessés, gardiens, temps de jeu, % corrigés sur les vrais résultats, face à face, combiné à la cote demandée, suivi de mes paris
+NHL PARIS v9.2 : paris de l'IA à enregistrer, ajout d'un pari déjà fait, direct, équipes, résultats de l'IA, bilan par type, comparateur, recherche de joueur, chargement régulier, je joue ou pas, blessés, gardiens, temps de jeu, % corrigés sur les vrais résultats, face à face, combiné à la cote demandée, suivi de mes paris
 -----------------------------------------------------
 Installation : pip install streamlit pandas requests anthropic
 Lancement    : streamlit run nhl_paris.py
@@ -2497,14 +2497,21 @@ elif page in ("🚦 Je joue ?", "🎯 Paris", "🎰 Combiné"):
         fiabilite()
         st.stop()
 
-    section("🤖 Les paris de l'IA", "Calculés avec cette saison, la saison passée, la défense adverse et le domicile.")
+    section("🤖 Les paris de l'IA", "Calculés avec cette saison, la saison passée, la défense adverse et le domicile. Ouvre 🛒 sous un pari pour l'ajouter à 📒 Mes paris.")
     fiabilite()
     for titre, marche, pcol, kind, color, row in ai_picks(proj):
         ai_card(titre, marche, pcol, kind, color, row)
+        leg = make_leg(row, kind, row[pcol] / 100)
+        bet_actions([leg], f'ia_{leg["id"]}_{kind}', leg["p"], leg["cote"], 1.0)
 
     legs = ai_combo(proj)
     if len(legs) >= 2:
         combo_card(legs)
+        choisis = [make_leg(r, "point", r["p_point"] / 100) for r in legs]
+        bet_actions(
+            choisis, "ia_combo_" + "_".join(str(l["id"]) for l in choisis),
+            math.prod(l["p"] for l in choisis), math.prod(l["cote"] for l in choisis), 1.0,
+        )
 
     st.caption("Cote juste = 100 ÷ probabilité. Si Winamax paye plus que la cote juste, c'est une « value ».")
 
