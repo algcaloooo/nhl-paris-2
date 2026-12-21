@@ -1,5 +1,5 @@
 """
-NHL PARIS v9 : direct, équipes, résultats de l'IA, bilan par type, comparateur, recherche de joueur, chargement régulier, je joue ou pas, blessés, gardiens, temps de jeu, % corrigés sur les vrais résultats, face à face, combiné à la cote demandée, suivi de mes paris
+NHL PARIS v9.1 : ajout d'un pari déjà fait, direct, équipes, résultats de l'IA, bilan par type, comparateur, recherche de joueur, chargement régulier, je joue ou pas, blessés, gardiens, temps de jeu, % corrigés sur les vrais résultats, face à face, combiné à la cote demandée, suivi de mes paris
 -----------------------------------------------------
 Installation : pip install streamlit pandas requests anthropic
 Lancement    : streamlit run nhl_paris.py
@@ -94,6 +94,7 @@ SLOT = {
     "tirs": ("p_tirs", "🔫 3+ tirs"),  # plus proposé (pas sur Winamax), gardé pour les anciens paris enregistrés
     "victoire": ("", "🏆 Victoire (prolongation incluse)"),
     "victoire60": ("", "🏒 Victoire en 60 min"),
+    "autre": ("", "📝 Autre pari"),  # texte libre : l'appli ne peut pas le corriger, c'est l'utilisateur qui le fait
 }
 PARIS_EQUIPE = ("victoire", "victoire60")
 
@@ -812,7 +813,7 @@ def boxscore(gid):
 
 def settle_leg(leg):
     """Regarde la feuille de match. Renvoie True si le statut a changé."""
-    if leg["statut"] != "en cours":
+    if leg["statut"] != "en cours" or leg["kind"] == "autre":
         return False
     try:
         b = boxscore(leg["game_id"])
@@ -1311,14 +1312,16 @@ def bilan_par_type(finis):
     sel = {}
     for b in comptes:
         for l in b["legs"]:
-            if l["statut"] in ("gagné", "perdu"):
+            if l["statut"] in ("gagné", "perdu") and l["kind"] != "autre":
                 sel.setdefault(l["kind"], []).append(l)
-    st.markdown("**Tes sélections, une par une** (même dans un combiné perdu) :")
+    if sel:
+        st.markdown("**Tes sélections, une par une** (même dans un combiné perdu) :")
     lignes = []
     for k, ls in sel.items():
         ok = sum(l["statut"] == "gagné" for l in ls)
         lignes.append((SLOT[k][1], f"{ok}/{len(ls)}", f'{100 * sum(l["p"] for l in ls) / len(ls):.0f} %', f"{100 * ok / len(ls):.0f} %"))
-    petit_tableau(["Sélection", "Réussies", "Annoncé", "En vrai"], lignes)
+    if lignes:
+        petit_tableau(["Sélection", "Réussies", "Annoncé", "En vrai"], lignes)
     if len(comptes) < 30:
         st.caption(f"Seulement {len(comptes)} pari(s) fini(s) : c'est trop peu pour conclure, la chance compte encore beaucoup.")
 
@@ -1354,6 +1357,11 @@ def etat_direct(leg):
         return "annulé", "↩️ match reporté"
     if etat in ("FUT", "PRE"):
         return "à venir", f'🕐 commence à {heure_paris(b["startTimeUTC"])}'
+    if leg["kind"] == "autre":
+        score = f'{b["awayTeam"].get("score", 0)} - {b["homeTeam"].get("score", 0)}'
+        if etat in ("OFF", "FINAL"):
+            return "en cours", f"✍️ match fini ({score}) : note le résultat dans 📒 Mes paris"
+        return "en cours", f"⏳ score {score} · {moment(b)}"
     ok, detail = reussi(leg, b)
     if etat in ("OFF", "FINAL"):
         return ("annulé", f"↩️ {detail}") if ok is None else (("gagné", f"✅ {detail}") if ok else ("perdu", f"❌ {detail}"))
@@ -1582,6 +1590,117 @@ def resultats_ia_page():
     )
 
 
+def chance_pari(kind, g, d, eq, joueur, cote):
+    """Le % de l'appli pour un pari ajouté à la main. Sans assez de données, on le déduit de la cote."""
+    a, h = g["awayTeam"]["abbrev"], g["homeTeam"]["abbrev"]
+    try:
+        if kind in PARIS_EQUIPE:
+            if c := chances_match(a, h, classement(), equipes_fatiguees(d)):
+                return c[eq][kind]
+        elif joueur:
+            avant = [x for x in api_log(joueur["id"]) if x.get("gameDate", "") < d.isoformat()]
+            proj = projections([joueur], {joueur["id"]: avant}, games_map([g]))
+            if not proj.empty:
+                return float(proj.iloc[0][SLOT[kind][0]]) / 100
+    except Exception:
+        pass
+    return min((1 - MARGE_DEFAUT) / cote, 0.95)
+
+
+def ajouter_pari():
+    """Formulaire pour un pari pris directement sur Winamax."""
+    if msg := st.session_state.pop("aj_msg", None):
+        st.success(msg)
+    legs = st.session_state.setdefault("aj_legs", [])
+    with st.expander("➕ Ajouter un pari déjà fait sur Winamax", expanded=bool(legs)):
+        matchs = [
+            (d, g)
+            for d in (today_nhl, today_nhl + timedelta(days=1), today_nhl - timedelta(days=1))
+            for g in games_of_day(d)
+        ]
+        if not matchs:
+            st.info("Aucun match trouvé entre hier et demain. Recharge la page dans une minute.")
+            return
+        quand = {today_nhl: "Ce soir", today_nhl + timedelta(days=1): "Demain", today_nhl - timedelta(days=1): "Hier"}
+        n = st.session_state.setdefault("aj_n", 0)  # change après chaque ajout : le formulaire repart vide
+        i = st.selectbox(
+            "Match", range(len(matchs)), key=f"aj_match_{n}",
+            format_func=lambda i: f'{quand[matchs[i][0]]} : {matchs[i][1]["awayTeam"]["abbrev"]} @ {matchs[i][1]["homeTeam"]["abbrev"]}',
+        )
+        d, g = matchs[i]
+        a, h = g["awayTeam"]["abbrev"], g["homeTeam"]["abbrev"]
+        kind = st.selectbox(
+            "Type de pari", ["but", "passe", "point", "victoire", "victoire60", "autre"], key=f"aj_kind_{n}", format_func=lambda k: SLOT[k][1]
+        )
+        joueur, eq, nom = None, h, ""
+        if kind == "autre":
+            nom = st.text_input("Écris ton pari", placeholder="Exemple : plus de 5,5 buts", key=f"aj_txt_{n}").strip()[:60]
+            st.caption("L'appli ne sait pas corriger ce pari toute seule : tu noteras toi-même s'il est gagné ou perdu.")
+        elif kind in PARIS_EQUIPE:
+            eq = st.selectbox("Équipe", [a, h], key=f"aj_eq_{g['id']}_{n}")
+        else:
+            joueurs = []
+            for e in (a, h):
+                for s in safe_api(f"/club-stats/{e}/now", {}).get("skaters", []):
+                    joueurs.append({
+                        "id": s["playerId"], "Joueur": f'{s["firstName"]["default"]} {s["lastName"]["default"]}', "Équipe": e,
+                        "Pos": s.get("positionCode", ""), "Photo": s.get("headshot", ""),
+                    })
+            joueurs.sort(key=lambda j: j["Joueur"])
+            if not joueurs:
+                st.warning("L'API NHL n'a pas envoyé les joueurs. Recharge la page dans une minute.")
+            k = st.selectbox(
+                "Joueur (tape son nom)", range(len(joueurs)), index=None, placeholder="Cherche un joueur…", key=f"aj_j_{g['id']}_{n}",
+                format_func=lambda k: f'{joueurs[k]["Joueur"]} ({joueurs[k]["Équipe"]})',
+            )
+            if k is not None:
+                joueur = joueurs[k]
+                eq = joueur["Équipe"]
+        cote = st.number_input(
+            "Cote Winamax de cette sélection", min_value=1.01, max_value=1000.0, value=None, step=0.05, format="%.2f",
+            placeholder="ex. 2.60", key=f"aj_cote_{n}",
+        )
+        if st.button("➕ Ajouter cette sélection", key="aj_plus", type="secondary" if legs else "primary"):
+            if cote is None or (kind == "autre" and not nom) or (kind in ("but", "passe", "point") and not joueur):
+                st.warning("Il manque le joueur, le texte du pari ou la cote.")
+            else:
+                dom = eq == h
+                t = g["homeTeam"] if dom else g["awayTeam"]
+                r = {
+                    "id": joueur["id"] if joueur else (t["id"] if kind != "autre" else uuid.uuid4().int % 10**9),
+                    "Joueur": joueur["Joueur"] if joueur else (nom or t.get("commonName", {}).get("default", eq)),
+                    "Équipe": eq, "Adv": a if dom else h, "home": dom, "Photo": joueur["Photo"] if joueur else logo_url(eq),
+                    "game_id": g["id"], "incertain": False,
+                }
+                with st.spinner("Calcul des chances…"):
+                    legs.append(make_leg(r, kind, chance_pari(kind, g, d, eq, joueur, cote), cote))
+                st.session_state["aj_n"] = n + 1
+                st.rerun()
+
+        if legs:
+            st.markdown("**Ton pari**")
+            st.markdown("".join(leg_html(l, SLOT[l["kind"]][1], l["p"] * 100, l["cote"]) for l in legs), unsafe_allow_html=True)
+            st.caption("Pari simple : passe à la mise. Combiné : ajoute les autres sélections avec le formulaire au-dessus.")
+            c1, c2 = st.columns(2)
+            mise = c1.number_input("Mise (€)", min_value=0.1, max_value=10000.0, value=None, step=1.0, placeholder="ex. 5", key="aj_mise")
+            total = c2.number_input(
+                "Cote totale", min_value=1.01, max_value=100000.0, value=float(round(math.prod(l["cote"] for l in legs), 2)),
+                step=0.05, format="%.2f", key=f"aj_total_{n}", help="Corrige-la si Winamax affiche une autre cote.",
+            )
+            if st.button("📒 Enregistrer ce pari", key="aj_ok", type="primary"):
+                if mise is None:
+                    st.warning("Écris ta mise.")
+                elif add_bet(legs, mise, total):
+                    st.session_state["aj_legs"], st.session_state["aj_n"] = [], n + 1
+                    st.session_state["aj_msg"] = "Pari enregistré ! Suis-le dans 🔴 Direct."
+                    st.rerun()
+                else:
+                    st.info("Ce pari est déjà enregistré.")
+            if st.button("Tout effacer et recommencer", key="aj_non"):
+                st.session_state["aj_legs"], st.session_state["aj_n"] = [], n + 1
+                st.rerun()
+
+
 def mes_paris_page():
     section("📒 Mes paris", "Corrigés tout seuls quand les matchs sont finis.")
     bets = load_bets()
@@ -1589,9 +1708,10 @@ def mes_paris_page():
         with st.spinner("Vérification des résultats…"):
             if settle_all(bets):
                 save_bets(bets)
+    ajouter_pari()
 
     if not bets:
-        st.info("Aucun pari enregistré. Dans 🎰 Combiné ou 🎯 Paris, ouvre « 🛒 Jouer ce pari » puis « J'ai joué ce pari ».")
+        st.info("Aucun pari enregistré. Ouvre « ➕ Ajouter un pari déjà fait » juste au-dessus, ou « 🛒 Jouer ce pari » dans 🎰 Combiné et 🎯 Paris.")
     else:
         finis = [b for b in bets if b["statut"] != "en cours"]
         en_cours = [b for b in bets if b["statut"] == "en cours"]
@@ -1637,6 +1757,15 @@ def mes_paris_page():
                 f'<div class="total"><div><b>{b["mise"]:.2f} €</b>mise</div><div><b>{b["cote"]:.2f}</b>cote</div>{fin}</div></div>',
                 unsafe_allow_html=True,
             )
+            for i, l in enumerate(b["legs"]):
+                if l["kind"] == "autre" and l["statut"] == "en cours" and b["statut"] == "en cours":
+                    st.markdown(f'✍️ **{l["Joueur"]}** : quand le match est fini, note le résultat.')
+                    for c, txt, statut in zip(st.columns(3), ("✅ Gagné", "❌ Perdu", "↩️ Annulé"), ("gagné", "perdu", "annulé")):
+                        if c.button(txt, key=f'man_{b["id"]}_{i}_{statut}'):
+                            l["statut"] = statut
+                            settle_bet(b)
+                            save_bets(bets)
+                            st.rerun()
             if st.button("🗑️ Supprimer ce pari", key=f'del_{b["id"]}'):
                 save_bets([x for x in load_bets() if x["id"] != b["id"]])
                 st.rerun()
