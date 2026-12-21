@@ -1,5 +1,5 @@
 """
-NHL PARIS v8.2 : recherche de joueur, chargement régulier, je joue ou pas, blessés, gardiens, temps de jeu, % corrigés sur les vrais résultats, face à face, combiné à la cote demandée, suivi de mes paris
+NHL PARIS v9 : direct, équipes, résultats de l'IA, bilan par type, comparateur, recherche de joueur, chargement régulier, je joue ou pas, blessés, gardiens, temps de jeu, % corrigés sur les vrais résultats, face à face, combiné à la cote demandée, suivi de mes paris
 -----------------------------------------------------
 Installation : pip install streamlit pandas requests anthropic
 Lancement    : streamlit run nhl_paris.py
@@ -42,6 +42,15 @@ FORCE_ADVERSAIRE = 0.5
 # (marché, % annoncé, % réel) : les 10 % de joueurs les mieux notés, du 17/11 au 20/12/2026 (487 cas chacun)
 FIABILITE = [("⚽ Buteur", 37.7, 36.3), ("🎯 Passeur", 54.9, 55.9), ("⭐ 1+ point", 69.6, 70.2)]
 
+# % de victoire des équipes : réglés sur la saison 2025-26, vérifiés sur 499 matchs de 2026-27
+EQ_MATCHS_MOYENS = 60  # matchs « moyens » ajoutés à chaque équipe, car peu de matchs trompent
+EQ_FORCE = 1.2
+EQ_DOMICILE = 1.03
+EQ_FATIGUE = 0.9  # une équipe qui a joué la veille marque moins
+EQ_NUL = 1.6  # les égalités après 60 min sont plus fréquentes que le calcul simple
+# (favori annoncé, nombre de matchs, % annoncé, % réel)
+FIABILITE_EQ = [("entre 50 et 55 %", 260, 52.3, 50.0), ("entre 55 et 60 %", 169, 57.3, 59.2), ("à plus de 60 %", 70, 63.2, 71.4)]
+
 CATS = {
     "⚽ Buteurs": dict(key="goals", thr=1, unit="but", season="S_buts", sname="buts"),
     "🎯 Passeurs": dict(key="assists", thr=1, unit="passe", season="S_passes", sname="passes"),
@@ -83,7 +92,10 @@ SLOT = {
     "passe": ("p_passe", "🎯 Passeur"),
     "point": ("p_point", "⭐ 1+ point"),
     "tirs": ("p_tirs", "🔫 3+ tirs"),  # plus proposé (pas sur Winamax), gardé pour les anciens paris enregistrés
+    "victoire": ("", "🏆 Victoire (prolongation incluse)"),
+    "victoire60": ("", "🏒 Victoire en 60 min"),
 }
+PARIS_EQUIPE = ("victoire", "victoire60")
 
 st.set_page_config(page_title="NHL Paris", page_icon="🏒", layout="centered", initial_sidebar_state="collapsed")
 
@@ -241,6 +253,21 @@ def api_log_saison(pid, saison):
     return fetch(f"/player/{pid}/game-log/{saison}/2").get("gameLog", [])
 
 
+@st.cache_data(ttl=25, show_spinner=False)
+def api_direct(path):
+    # matchs en cours : 25 secondes en mémoire seulement
+    return fetch(path)
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def feuille_finie(gid):
+    """Feuille d'un match terminé, gardée 24 h. Une erreur n'est jamais gardée en mémoire."""
+    b = fetch(f"/gamecenter/{gid}/boxscore")
+    if b.get("gameState") not in ("OFF", "FINAL"):
+        raise ValueError("match pas fini")
+    return b
+
+
 INTERVALLE = 0.5  # secondes entre deux demandes à l'API NHL : plus vite, elle bloque tout pendant 1 minute
 
 
@@ -308,8 +335,8 @@ def games_map(games):
 
 
 @st.cache_data(ttl=CACHE_TTL, show_spinner=False)
-def goals_against_per_game():
-    data = safe_api("/standings/now", {})
+def goals_against_per_game(quand="now"):
+    data = safe_api(f"/standings/{quand}", {})
     ga = {}
     for t in data.get("standings", []):
         ab = t["teamAbbrev"]["default"]
@@ -317,6 +344,44 @@ def goals_against_per_game():
         ga[ab] = t.get("goalAgainst", t.get("goalsAgainst", 0)) / gp
     avg = sum(ga.values()) / len(ga) if ga else 3.0
     return ga, avg
+
+
+def equipes_fatiguees(d):
+    """Équipes qui ont joué la veille du jour d."""
+    return set(games_map([g for g in games_of_day(d - timedelta(days=1)) if g.get("gameScheduleState", "OK") == "OK"]))
+
+
+# ----------------------------------------------------------------------------
+# Équipes : chances de victoire
+# ----------------------------------------------------------------------------
+def classement():
+    return {t["teamAbbrev"]["default"]: t for t in safe_api("/standings/now", {}).get("standings", [])}
+
+
+def chances_match(ext, dom, cl, fatigue):
+    """Chances de victoire pour un match, ou None s'il manque des données."""
+    if ext not in cl or dom not in cl or min(cl[ext]["gamesPlayed"], cl[dom]["gamesPlayed"]) < 5:
+        return None
+    moy = sum(x["goalFor"] for x in cl.values()) / sum(x["gamesPlayed"] for x in cl.values())
+
+    def force(ab, cle):
+        return (cl[ab][cle] / moy + EQ_MATCHS_MOYENS) / (cl[ab]["gamesPlayed"] + EQ_MATCHS_MOYENS)
+
+    bd = moy * (force(dom, "goalFor") * force(ext, "goalAgainst")) ** EQ_FORCE * EQ_DOMICILE * (EQ_FATIGUE if dom in fatigue else 1)
+    be = moy * (force(ext, "goalFor") * force(dom, "goalAgainst")) ** EQ_FORCE / EQ_DOMICILE * (EQ_FATIGUE if ext in fatigue else 1)
+
+    def poisson(lam):
+        return [math.exp(-lam) * lam**i / math.factorial(i) for i in range(16)]
+
+    pd_, pe = poisson(bd), poisson(be)
+    v_dom = sum(pd_[i] * pe[j] for i in range(16) for j in range(i))
+    v_ext = sum(pd_[i] * pe[j] for j in range(16) for i in range(j))
+    nul = EQ_NUL * sum(a * b for a, b in zip(pd_, pe))
+    tot = v_dom + v_ext + nul
+    v_dom, v_ext, nul = v_dom / tot, v_ext / tot, nul / tot
+    # en prolongation c'est presque 50/50, avec un petit plus pour la meilleure équipe
+    p_dom = v_dom + nul * (0.25 + 0.5 * v_dom / (v_dom + v_ext))
+    return {"nul": nul, dom: {"victoire": p_dom, "victoire60": v_dom}, ext: {"victoire": 1 - p_dom, "victoire60": v_ext}}
 
 
 # ----------------------------------------------------------------------------
@@ -547,9 +612,10 @@ def poisson_at_least(lam, k):
     return 1 - sum(math.exp(-lam) * lam**i / math.factorial(i) for i in range(k))
 
 
-def projections(rows, logs, gmap):
-    ga, ga_avg = goals_against_per_game()
-    y = saison_de(jour) // 10000 - 1
+def projections(rows, logs, gmap, passe_le=None):
+    """passe_le : refait les % comme ils étaient le matin de cette date (les logs doivent déjà être coupés à cette date)."""
+    ga, ga_avg = goals_against_per_game((passe_le - timedelta(days=1)).isoformat() if passe_le else "now")
+    y = saison_de(passe_le or jour) // 10000 - 1
     try:
         passe = saison_passee(tuple(sorted(ga)), y * 10000 + y + 1)
     except Exception:
@@ -757,20 +823,34 @@ def settle_leg(leg):
         return True
     if b.get("gameState") not in ("OFF", "FINAL"):
         return False
-    joueur = None
+    ok, leg["detail"] = reussi(leg, b)
+    leg["statut"] = "annulé" if ok is None else ("gagné" if ok else "perdu")
+    return True
+
+
+def joueur_du_match(b, pid):
     for side in ("awayTeam", "homeTeam"):
         for grp in ("forwards", "defense"):
             for p in b.get("playerByGameStats", {}).get(side, {}).get(grp, []):
-                if p.get("playerId") == leg["id"]:
-                    joueur = p
-    if joueur is None:
-        leg["statut"], leg["detail"] = "annulé", "n'a pas joué"
-        return True
-    g, a, sog = joueur.get("goals", 0), joueur.get("assists", 0), joueur.get("sog", 0)
+                if p.get("playerId") == pid:
+                    return p
+    return None
+
+
+def reussi(leg, b):
+    """(réussi ou non d'après la feuille de match, détail). None = le joueur n'est pas sur la feuille."""
+    if leg["kind"] in PARIS_EQUIPE:
+        nous, eux = (b["homeTeam"], b["awayTeam"]) if leg["home"] else (b["awayTeam"], b["homeTeam"])
+        n, e = nous.get("score", 0), eux.get("score", 0)
+        periode = (b.get("gameOutcome") or {}).get("lastPeriodType") or (b.get("periodDescriptor") or {}).get("periodType", "REG")
+        apres = {"OT": " (prolongation)", "SO": " (tirs au but)"}.get(periode, "")
+        return n > e and (leg["kind"] == "victoire" or not apres), f"score {n} - {e}{apres}"
+    j = joueur_du_match(b, leg["id"])
+    if j is None:
+        return None, "n'a pas joué"
+    g, a, sog = j.get("goals", 0), j.get("assists", 0), j.get("sog", 0)
     ok = {"but": g >= 1, "passe": a >= 1, "point": g + a >= 1, "tirs": sog >= 3}[leg["kind"]]
-    leg["statut"] = "gagné" if ok else "perdu"
-    leg["detail"] = f"{g} but · {a} passe · {sog} tirs"
-    return True
+    return ok, f"{g} but · {a} passe · {sog} tirs"
 
 
 def settle_bet(b):
@@ -860,7 +940,8 @@ def game_card(g):
 
     def team(t):
         nom = t.get("commonName", {}).get("default") or t["abbrev"]
-        return f'<div class="tm"><img src="{logo_url(esc(t["abbrev"]))}" alt=""><span>{esc(nom)}</span></div>'
+        repos = '<div class="muted">😴 a joué hier</div>' if t["abbrev"] in fatigue else ""
+        return f'<div class="tm"><img src="{logo_url(esc(t["abbrev"]))}" alt=""><span>{esc(nom)}</span>{repos}</div>'
 
     if a.get("score") is not None and h.get("score") is not None:
         mid = f'<div class="score">{a["score"]} - {h["score"]}</div>'
@@ -944,7 +1025,7 @@ def leg_html(r, label, prob, cote=None):
     droite = f"<b>{cote:.2f}</b>{prob:.0f}% de chances" if cote else f"<b>{prob:.0f}%</b>de chances"
     return (
         f'<div class="leg" style="--t:{tcolor(team)}">{watermark(team)}<div class="who">{avatar(r["Photo"], team, small=True)}'
-        f'<div><div class="name">{esc(r["Joueur"])}</div>{versus(team, r["Adv"], r["home"], extra=label)}</div></div>'
+        f'<div><div class="name">{esc(r["Joueur"])}</div>{versus(team, r["Adv"], r["home"])}<div class="vs">{esc(label)}</div></div></div>'
         f'<div class="odd">{droite}</div></div>'
     )
 
@@ -1152,6 +1233,14 @@ def bet_actions(legs, key, prob, cote_defaut, mise_defaut):
                 st.info("Ce pari est déjà dans 📒 Mes paris.")
 
 
+def verdict_cote(p, cote):
+    if p * cote >= SEUIL_VALUE:
+        return "🟢 La cote vaut le coup", "Elle paye plus que le risque.", "#3ddc84"
+    if p * cote >= 1:
+        return "🟠 Trop juste", "L'avantage est trop petit, l'appli peut se tromper de quelques %.", "#f5a524"
+    return "🔴 Ne joue pas", "Winamax ne paye pas assez pour le risque.", "#ff6b78"
+
+
 def je_joue_page(proj):
     section("🚦 Je joue ou pas ?", "Choisis un joueur, tape la cote Winamax : je te dis si elle vaut le coup.")
     d = proj.sort_values("Joueur").set_index("id")
@@ -1168,12 +1257,7 @@ def je_joue_page(proj):
     kind = {v[0]: k for k, v in SLOT.items()}[MARKETS[mk][0]]
     p = r[MARKETS[mk][0]] / 100
     mini = SEUIL_VALUE / p
-    if p * cote >= SEUIL_VALUE:
-        titre, texte, col = "🟢 La cote vaut le coup", "Elle paye plus que le risque.", "#3ddc84"
-    elif p * cote >= 1:
-        titre, texte, col = "🟠 Trop juste", "L'avantage est trop petit, l'appli peut se tromper de quelques %.", "#f5a524"
-    else:
-        titre, texte, col = "🔴 Ne joue pas", "Winamax ne paye pas assez pour le risque.", "#ff6b78"
+    titre, texte, col = verdict_cote(p, cote)
     rate = round(100 * (1 - p))
     st.markdown(
         f'<div class="card team" style="--t:{tcolor(r["Équipe"])}">{watermark(r["Équipe"])}<div class="row"><div class="who">'
@@ -1186,11 +1270,316 @@ def je_joue_page(proj):
     if r["incertain"]:
         st.warning("🚑 Ce joueur est incertain (petite blessure). Attends la composition avant de jouer.")
     st.markdown(f'🧤 **Gardien en face :** {gardien_txt(r["Adv"])}\n\n⏱️ **Temps de jeu :** {toi_txt(r["toi5"], r["toi"])}')
+    for eq in (r["Équipe"], r["Adv"]):
+        if eq in fatigue:
+            st.markdown(f"😴 **{eq} a joué hier**, donc équipe moins reposée (pour info, le % du joueur n'en tient pas compte).")
     st.caption(
         "Le gardien et le temps de jeu sont là pour info. Testés sur 4 877 cas de cette saison, "
         "ils n'amélioraient pas les % : ils ne changent donc pas le verdict."
     )
     bet_actions([make_leg(r, kind, p, cote)], f"jj_{pid}_{kind}_{cote}", p, cote, 1.0)
+
+
+def petit_tableau(entetes, lignes):
+    """Tableau qui tient en entier sur un téléphone."""
+    st.markdown(
+        '<div class="card" style="padding:10px"><table style="width:100%;font-size:.8rem"><tr>'
+        + "".join(f"<th>{esc(e)}</th>" for e in entetes) + "</tr>"
+        + "".join("<tr>" + "".join(f'<td style="white-space:{"nowrap" if i else "normal"}">{esc(c)}</td>' for i, c in enumerate(l)) + "</tr>" for l in lignes) + "</table></div>",
+        unsafe_allow_html=True,
+    )
+
+
+def bilan_par_type(finis):
+    """Où l'argent est gagné ou perdu, et si les % affichés étaient justes."""
+    comptes = [b for b in finis if b["statut"] in ("gagné", "perdu")]
+    if not comptes:
+        return
+    types = {}
+    for b in comptes:
+        n = len(b["legs"])
+        nom = SLOT[b["legs"][0]["kind"]][1] if n == 1 else ("🎰 Combiné de 2 ou 3" if n <= 3 else "🎰 Combiné de 4 et plus")
+        types.setdefault(nom, []).append(b)
+    lignes = []
+    for nom, bs in types.items():
+        mise, gain = sum(b["mise"] for b in bs), sum(b["gain"] for b in bs)
+        lignes.append((gain - mise, nom, f'{sum(b["statut"] == "gagné" for b in bs)}/{len(bs)}', mise))
+    lignes.sort(reverse=True)
+    section("📊 Bilan par type de pari", "Du plus rentable au moins rentable.")
+    petit_tableau(["Type", "Gagnés", "Misé", "Bilan"], [(nom, g, f"{m:.2f} €", f"{x:+.2f} €") for x, nom, g, m in lignes])
+
+    sel = {}
+    for b in comptes:
+        for l in b["legs"]:
+            if l["statut"] in ("gagné", "perdu"):
+                sel.setdefault(l["kind"], []).append(l)
+    st.markdown("**Tes sélections, une par une** (même dans un combiné perdu) :")
+    lignes = []
+    for k, ls in sel.items():
+        ok = sum(l["statut"] == "gagné" for l in ls)
+        lignes.append((SLOT[k][1], f"{ok}/{len(ls)}", f'{100 * sum(l["p"] for l in ls) / len(ls):.0f} %', f"{100 * ok / len(ls):.0f} %"))
+    petit_tableau(["Sélection", "Réussies", "Annoncé", "En vrai"], lignes)
+    if len(comptes) < 30:
+        st.caption(f"Seulement {len(comptes)} pari(s) fini(s) : c'est trop peu pour conclure, la chance compte encore beaucoup.")
+
+
+# ----------------------------------------------------------------------------
+# En direct
+# ----------------------------------------------------------------------------
+def moment(b):
+    """« 2e période, reste 12:40 »"""
+    n = (b.get("periodDescriptor") or {}).get("number") or 1
+    genre = (b.get("periodDescriptor") or {}).get("periodType", "REG")
+    nom = {"OT": "prolongation", "SO": "tirs au but"}.get(genre, "1re période" if n == 1 else f"{n}e période")
+    h = b.get("clock") or {}
+    if genre == "SO":
+        return nom
+    return f"pause, {nom}" if h.get("inIntermission") else f'{nom}, reste {h.get("timeRemaining", "?")}'
+
+
+def heure_paris(utc):
+    return datetime.fromisoformat(utc.replace("Z", "+00:00")).astimezone(PARIS).strftime("%H:%M")
+
+
+def etat_direct(leg):
+    """(état du pari pendant le match, texte)."""
+    if leg["statut"] != "en cours":
+        return leg["statut"], f'{ICONES[leg["statut"]]} {leg["detail"]}'
+    try:
+        b = api_direct(f'/gamecenter/{leg["game_id"]}/boxscore')
+    except Exception:
+        return "inconnu", "❔ résultat indisponible, nouvel essai dans une minute"
+    etat = b.get("gameState")
+    if b.get("gameScheduleState") in ("PPD", "CNCL"):
+        return "annulé", "↩️ match reporté"
+    if etat in ("FUT", "PRE"):
+        return "à venir", f'🕐 commence à {heure_paris(b["startTimeUTC"])}'
+    ok, detail = reussi(leg, b)
+    if etat in ("OFF", "FINAL"):
+        return ("annulé", f"↩️ {detail}") if ok is None else (("gagné", f"✅ {detail}") if ok else ("perdu", f"❌ {detail}"))
+    if ok is None:
+        return "en cours", f"❔ pas sur la feuille de match · {moment(b)}"
+    if leg["kind"] in PARIS_EQUIPE:
+        return "en cours", f'{"👍" if ok else "⏳"} {detail} · {moment(b)}'
+    return ("réussi", f"✅ {detail}") if ok else ("en cours", f"⏳ {detail} · {moment(b)}")
+
+
+@st.fragment(run_every=60)
+def direct_page():
+    section("🔴 En direct", "Se met à jour tout seul toutes les minutes. Laisse la page ouverte.")
+    paris = [b for b in load_bets() if b["statut"] == "en cours"]
+    st.markdown("**Tes paris en cours**")
+    if not paris:
+        st.info("Aucun pari en cours. Enregistre un pari avec « J'ai joué ce pari » pour le suivre ici.")
+    for b in reversed(paris):
+        etats = [etat_direct(l) for l in b["legs"]]
+        noms = [e for e, _ in etats]
+        if "perdu" in noms:
+            badge = '<span class="badge b-lose">❌ Perdu</span>'
+        elif all(e in ("gagné", "réussi", "annulé") for e in noms):
+            badge = '<span class="badge b-win">✅ Tout est bon</span>'
+        else:
+            faits = sum(e in ("gagné", "réussi") for e in noms)
+            badge = f'<span class="badge b-fut">{faits}/{len(noms)} réussi(s)</span>'
+        lignes = "".join(leg_html(l, f'{SLOT[l["kind"]][1]} · {txt}', l["p"] * 100, l["cote"]) for l, (_, txt) in zip(b["legs"], etats))
+        st.markdown(
+            f'<div class="card combo"><div class="row"><span class="muted">{b["mise"]:.2f} € à {b["cote"]:.2f} · '
+            f'{b["mise"] * b["cote"]:.2f} € si ça passe</span>{badge}</div>{lignes}</div>',
+            unsafe_allow_html=True,
+        )
+
+    try:
+        sc = api_direct("/score/now")
+    except Exception:
+        st.warning("Les scores ne répondent pas. Nouvel essai dans une minute.")
+        return
+    st.markdown("**Les matchs**")
+    if not sc.get("games"):
+        st.info("Aucun match pour le moment.")
+    for g in sorted(sc.get("games", []), key=lambda g: g.get("gameState") not in ("LIVE", "CRIT")):
+        a, h, etat = g["awayTeam"], g["homeTeam"], g.get("gameState")
+        if g.get("gameScheduleState", "OK") != "OK":
+            quand, badge = "Reporté", "b-end"
+        elif etat in ("LIVE", "CRIT"):
+            quand, badge = moment(g), "b-live"
+        elif etat in ("OFF", "FINAL"):
+            quand, badge = "Terminé", "b-end"
+        else:
+            quand, badge = f'À {heure_paris(g["startTimeUTC"])}', "b-fut"
+        score = f'{a.get("score", 0)} - {h.get("score", 0)}' if etat in ("LIVE", "CRIT", "OFF", "FINAL") else "-"
+        buts = {}
+        for x in g.get("goals", []):
+            cle = (x.get("teamAbbrev"), x.get("name", {}).get("default", "?"))
+            buts[cle] = buts.get(cle, 0) + 1
+        txt = " · ".join(f'{n} ({eq}){f" x{k}" if k > 1 else ""}' for (eq, n), k in buts.items())
+        st.markdown(
+            f'<div class="card duel" style="--t:{tcolor(a["abbrev"])};--t2:{tcolor(h["abbrev"])}"><div class="row">'
+            f'<div class="tm"><img src="{logo_url(esc(a["abbrev"]))}" alt=""><span>{esc(a["abbrev"])}</span></div>'
+            f'<div class="mid"><div class="score">{score}</div><div style="margin-top:8px"><span class="badge {badge}">{esc(quand)}</span></div></div>'
+            f'<div class="tm"><img src="{logo_url(esc(h["abbrev"]))}" alt=""><span>{esc(h["abbrev"])}</span></div></div>'
+            + (f'<div class="why">⚽ {esc(txt)}</div>' if txt else "") + "</div>",
+            unsafe_allow_html=True,
+        )
+    st.caption(f"Mis à jour à {datetime.now(PARIS):%H:%M:%S}. Un but peut être annulé par la vidéo : le résultat final est celui de 📒 Mes paris.")
+
+
+# ----------------------------------------------------------------------------
+# Équipes
+# ----------------------------------------------------------------------------
+def equipes_page(games):
+    section("🏒 Équipes", "Les chances de victoire de chaque équipe, avec la cote à partir de laquelle ça vaut le coup.")
+    a_venir = [g for g in games if g.get("gameState") in ("FUT", "PRE")]
+    if not a_venir:
+        st.info("Tous les matchs de ce jour ont commencé ou sont finis. Choisis « Demain » dans ⚙️ Réglages.")
+        return
+    cl = classement()
+    if not cl:
+        st.warning("L'API NHL n'a pas envoyé le classement. Recharge la page dans une minute.")
+        return
+    calculs = {}
+    for g in a_venir:
+        a, h = g["awayTeam"]["abbrev"], g["homeTeam"]["abbrev"]
+        c = chances_match(a, h, cl, fatigue)
+        if c is None:
+            st.info(f"{a} @ {h} : pas assez de matchs joués pour donner un %.")
+            continue
+        calculs[f"{a} @ {h}"] = (g, c)
+
+        def cote_equipe(ab):
+            x = cl[ab]
+            repos = "<br>😴 a joué hier" if ab in fatigue else ""
+            return (
+                f'<div class="tm"><img src="{logo_url(esc(ab))}" alt=""><span>{esc(ab)}</span>'
+                f'<div class="muted">{x["wins"]} V · {x["losses"] + x["otLosses"]} D{repos}</div></div>'
+            )
+
+        fav = max((a, h), key=lambda e: c[e]["victoire"])
+        st.markdown(
+            f'<div class="card duel" style="--t:{tcolor(a)};--t2:{tcolor(h)}"><div class="row">{cote_equipe(a)}'
+            f'<div class="mid"><div class="time">{100 * c[a]["victoire"]:.0f} - {100 * c[h]["victoire"]:.0f}</div>'
+            f'<div class="muted">% de victoire</div></div>{cote_equipe(h)}</div>'
+            f'<div class="total"><div><b>{100 * c[a]["victoire60"]:.0f}%</b>{esc(a)} en 60 min</div>'
+            f'<div><b>{100 * c["nul"]:.0f}%</b>nul à 60 min</div><div><b>{100 * c[h]["victoire60"]:.0f}%</b>{esc(h)} en 60 min</div></div>'
+            f'<div class="hint">Favori : {esc(fav)}. À jouer seulement à partir de <b>{SEUIL_VALUE / c[fav]["victoire"]:.2f}</b> '
+            f'(prolongation incluse) ou <b>{SEUIL_VALUE / c[fav]["victoire60"]:.2f}</b> (60 min).</div>'
+            f'<div class="muted" style="margin-top:8px">Buts marqués / encaissés par match : '
+            + " · ".join(f'{esc(e)} {cl[e]["goalFor"] / cl[e]["gamesPlayed"]:.1f} / {cl[e]["goalAgainst"] / cl[e]["gamesPlayed"]:.1f}' for e in (a, h))
+            + "</div></div>",
+            unsafe_allow_html=True,
+        )
+
+    if calculs:
+        section("🚦 Vérifie la cote d'une équipe")
+        c1, c2 = st.columns(2)
+        m = c1.selectbox("Match", list(calculs), key="eq_match")
+        g, c = calculs[m]
+        eq = c2.selectbox("Vainqueur", m.split(" @ "), key="eq_choix")
+        kind = {"Prolongation incluse": "victoire", "60 minutes (1N2)": "victoire60"}[nav(["Prolongation incluse", "60 minutes (1N2)"], "eq_type")]
+        st.caption("Regarde bien quel pari c'est sur Winamax : en « 60 minutes », une victoire en prolongation est perdue.")
+        cote = st.number_input("Cote Winamax", min_value=1.01, max_value=100.0, value=None, step=0.05, format="%.2f", placeholder="ex. 1.95", key="eq_cote")
+        if cote:
+            p = c[eq][kind]
+            titre, texte, col = verdict_cote(p, cote)
+            st.markdown(
+                f'<div class="card team" style="--t:{tcolor(eq)}">{watermark(eq)}<div class="row"><div><div class="name">{esc(eq)}</div>'
+                f'<div class="vs">{esc(SLOT[kind][1])}</div></div>{ring(100 * p, col)}</div>'
+                f'<div class="name" style="margin-top:14px;color:{col}">{titre}</div>'
+                f'<div class="hint">{texte} À jouer seulement à partir de <b>{SEUIL_VALUE / p:.2f}</b>.</div>'
+                f'<div class="why">Même avec une bonne cote, ce pari rate environ {100 * (1 - p):.0f} fois sur 100.</div></div>',
+                unsafe_allow_html=True,
+            )
+            dom = g["homeTeam"]["abbrev"] == eq
+            t = g["homeTeam"] if dom else g["awayTeam"]
+            r = {
+                "id": t["id"], "Joueur": t.get("commonName", {}).get("default", eq), "Équipe": eq, "home": dom, "Photo": logo_url(eq),
+                "Adv": (g["awayTeam"] if dom else g["homeTeam"])["abbrev"], "game_id": g["id"], "incertain": False,
+            }
+            bet_actions([make_leg(r, kind, p, cote)], f"eq_{g['id']}_{eq}_{kind}_{cote}", p, cote, 1.0)
+
+    with st.expander("🔍 Est-ce que ces % sont fiables ?"):
+        st.markdown(
+            "Vérifiés sur 499 matchs de cette saison (prolongation incluse) :\n\n"
+            "| L'appli donnait le favori | Matchs | Annoncé | En vrai |\n|---|---|---|---|\n"
+            + "\n".join(f"| {n} | {k} | {a:.0f} % | {v:.0f} % |" for n, k, a, v in FIABILITE_EQ)
+        )
+        st.caption(
+            "Sous 55 %, c'est du pile ou face. 😴 La fatigue compte ici : sur 355 matchs, une équipe qui avait joué la veille contre une équipe "
+            "reposée n'a gagné que 41 % du temps. Les blessés et le gardien ne sont pas pris en compte : regarde 🏠 Matchs. "
+            "Je ne donne pas de % sur le nombre de buts (plus ou moins de 5,5) : testé, l'appli ne faisait pas mieux que le hasard."
+        )
+
+
+# ----------------------------------------------------------------------------
+# Résultats de l'IA : ses paris des jours passés, refaits avec les stats d'avant le match
+# ----------------------------------------------------------------------------
+def paris_ia_du(d):
+    """[(titre, pari corrigé)], ou None si tout n'a pas pu être chargé."""
+    gs = [g for g in games_of_day(d) if g.get("gameState") in ("OFF", "FINAL") and g.get("gameType") in (2, 3)]
+    if not gs:
+        return []
+    feuilles = {}
+    try:
+        for g, b in zip(gs, en_parallele(feuille_finie, [g["id"] for g in gs], f"Résultats du {d:%d/%m}")):
+            feuilles[g["id"]] = b
+    except Exception:
+        return None
+    rows, logs_, manque = load_players(tuple(sorted(games_map(gs))), 6)
+    if manque or not rows:
+        return None
+    gm, ids = games_map(gs), game_ids(gs)
+    # seulement ce qu'on savait avant le match
+    avant = {pid: [x for x in lg if x.get("gameDate", "") < d.isoformat()] for pid, lg in logs_.items()}
+    rows = [r for r in rows if joueur_du_match(feuilles[ids[r["Équipe"]]], r["id"])]
+    proj = projections(rows, avant, gm, passe_le=d)
+    if proj.empty:
+        return []
+    proj["game_id"], proj["incertain"] = proj["Équipe"].map(ids), False
+    out = []
+    for titre, _, pcol, kind, _, r in ai_picks(proj):
+        out.append((titre, make_leg(r, kind, r[pcol] / 100)))
+    out += [("🎰 Combiné", make_leg(r, "point", r["p_point"] / 100)) for r in ai_combo(proj)]
+    for _, l in out:
+        ok, l["detail"] = reussi(l, feuilles[l["game_id"]])
+        l["statut"] = "gagné" if ok else "perdu"
+    return out
+
+
+def resultats_ia_page():
+    section("🧾 Résultats de l'IA", "Ses paris des jours passés, comparés à ce qui s'est vraiment passé. Compte 1 à 2 minutes au premier chargement.")
+    choix = nav(["Hier", "Avant-hier", "7 derniers jours"], "ia_jours")
+    n = {"Hier": [1], "Avant-hier": [2], "7 derniers jours": list(range(1, 8))}[choix]
+    if len(n) > 1 and not st.toggle("Charger les 7 jours (2 à 3 minutes la première fois)", key="ia_7"):
+        return
+    tous, combis, rates, detail = [], [], 0, []
+    for k in n:
+        d = today_nhl - timedelta(days=k)
+        res = paris_ia_du(d)
+        if res is None:
+            rates += 1
+            continue
+        if res:
+            combi = [l for t, l in res if t == "🎰 Combiné"]
+            tous += [l for t, l in res if t != "🎰 Combiné"]
+            if len(combi) >= 2:
+                combis.append(all(l["statut"] == "gagné" for l in combi))
+            detail.append((d, res))
+    if rates:
+        st.warning(f"{rates} jour(s) pas encore disponibles : matchs pas finis ou API NHL occupée. Réessaie plus tard.")
+    if not tous:
+        if not rates:
+            st.info("Aucun match ce jour-là.")
+        return
+    ok, attendu = sum(l["statut"] == "gagné" for l in tous), sum(l["p"] for l in tous)
+    tuiles([(f"{ok}/{len(tous)}", "paris réussis"), (f"{attendu:.1f}".replace(".0", ""), "réussites prévues"), (f"{sum(combis)}/{len(combis)}", "combinés réussis")])
+    for d, res in detail:
+        lignes = "".join(
+            leg_html(l, f'{t} · {SLOT[l["kind"]][1]} · {ICONES[l["statut"]]} {l["detail"]}', l["p"] * 100) for t, l in res
+        )
+        st.markdown(f'<div class="card combo"><span class="name">Matchs du {d:%d/%m}</span>{lignes}</div>', unsafe_allow_html=True)
+    st.caption(
+        "Les paris sont recalculés avec les stats d'avant chaque match, pour les joueurs qui ont vraiment joué, avec les 6 meilleurs de chaque équipe. "
+        "Ils peuvent donc être un peu différents de ceux affichés ce jour-là. Peu de paris = beaucoup de chance dans le résultat."
+    )
 
 
 def mes_paris_page():
@@ -1216,6 +1605,7 @@ def mes_paris_page():
             f'<div class="{"ok" if bilan >= 0 else "ko"}"><b>{bilan:+.2f} €</b>bilan des paris finis</div></div>',
             unsafe_allow_html=True,
         )
+        bilan_par_type(finis)
         filtre = st.radio("Afficher", ["En cours", "Terminés", "Tous"], horizontal=True, label_visibility="collapsed")
         liste = {"En cours": en_cours, "Terminés": finis, "Tous": bets}[filtre]
         if not liste:
@@ -1425,35 +1815,153 @@ def par_saison(totaux, gardien):
     return out
 
 
-def recherche_page():
-    section("🔎 Recherche", "Tape le nom d'un joueur NHL, même s'il ne joue pas ce soir, puis valide.")
-    nom = st.text_input("Nom du joueur", placeholder="Exemple : McDavid", key="rech_nom").strip()
+def choisir_joueur(label, exemple, key):
+    """Champ de recherche. Renvoie le joueur choisi, ou None."""
+    nom = st.text_input(label, placeholder=f"Exemple : {exemple}", key=key).strip()
     if len(nom) < 2:
         st.info("Écris au moins 2 lettres du nom.")
-        return
+        return None
     try:
         res = chercher_joueur(nom)
     except Exception:
         st.warning("La recherche NHL ne répond pas. Réessaie dans une minute.")
-        return
+        return None
     if not res:
-        st.info(f"Aucun joueur trouvé pour « {nom} ». Vérifie l'orthographe ou tape seulement le nom de famille.")
-        return
-    j = res[0]
-    if len(res) > 1:
-        i = st.selectbox(
-            f"{len(res)} joueurs trouvés, choisis le bon",
-            range(len(res)),
-            format_func=lambda i: f'{res[i]["name"]} ({res[i].get("teamAbbrev") or res[i].get("lastTeamAbbrev") or "sans équipe"}'
-            f' · {POSTES.get(res[i].get("positionCode"), "?")})',
-            key=f"rech_choix_{nom.lower()}",
-        )
-        j = res[i]
+        st.info(f"Aucun joueur trouvé pour « {nom} ». Vérifie l'orthographe ou tape seulement le début du nom.")
+        return None
+    if len(res) == 1:
+        return res[0]
+    i = st.selectbox(
+        f"{len(res)} joueurs trouvés, choisis le bon",
+        range(len(res)),
+        format_func=lambda i: f'{res[i]["name"]} ({res[i].get("teamAbbrev") or res[i].get("lastTeamAbbrev") or "sans équipe"}'
+        f' · {POSTES.get(res[i].get("positionCode"), "?")})',
+        key=f"{key}_choix_{nom.lower()}",
+    )
+    return res[i]
+
+
+def recherche_page():
+    section("🔎 Recherche", "Tape le nom d'un joueur NHL, même s'il ne joue pas ce soir, puis valide.")
+    comparer = nav(["Un joueur", "⚖️ Comparer 2 joueurs"], "rech_mode") != "Un joueur"
     try:
-        with st.spinner("Chargement du joueur…"):
-            fiche_joueur(j["name"], int(j["playerId"]))
+        if not comparer:
+            if j := choisir_joueur("Nom du joueur", "McDavid", "rech_nom"):
+                with st.spinner("Chargement du joueur…"):
+                    fiche_joueur(j["name"], int(j["playerId"]))
+            return
+        c1, c2 = st.columns(2)
+        with c1:
+            j1 = choisir_joueur("Joueur 1", "McDavid", "cmp_1")
+        with c2:
+            j2 = choisir_joueur("Joueur 2", "Matthews", "cmp_2")
+        if j1 and j2:
+            if j1["playerId"] == j2["playerId"]:
+                st.info("C'est deux fois le même joueur.")
+            elif (j1.get("positionCode") == "G") != (j2.get("positionCode") == "G"):
+                st.info("Un gardien ne peut être comparé qu'à un autre gardien.")
+            else:
+                with st.spinner("Chargement des joueurs…"):
+                    comparer_joueurs(j1, j2)
     except requests.RequestException:
-        st.warning("L'API NHL n'a pas envoyé la fiche de ce joueur. Réessaie dans une minute.")
+        st.warning("L'API NHL n'a pas tout envoyé. Réessaie dans une minute.")
+
+
+def chances_du_jour(joueurs, logs_):
+    """% de ce soir, les mêmes que dans 🎯 Paris. Vide si le joueur ne joue pas ou n'a pas de vraie saison passée."""
+    a_venir = games_map([g for g in games if g.get("gameState") in ("FUT", "PRE")])
+    rows = [
+        {"id": int(j["playerId"]), "Joueur": j["name"], "Équipe": j.get("teamAbbrev"), "Pos": j.get("positionCode"), "Photo": ""}
+        for j in joueurs
+        if j.get("teamAbbrev") in a_venir
+    ]
+    if not rows:
+        return {}
+    y = saison_de(jour) // 10000 - 1
+    try:
+        passe = saison_passee(tuple(sorted(goals_against_per_game()[0])), y * 10000 + y + 1)
+    except Exception:
+        return {}
+    rows = [r for r in rows if passe.get(r["id"], {}).get("gp", 0) >= 20]
+    return {r["id"]: r for r in projections(rows, logs_, a_venir).to_dict("records")} if rows else {}
+
+
+def comparer_joueurs(j1, j2):
+    js, gardien = (j1, j2), j1.get("positionCode") == "G"
+    ids = [int(j["playerId"]) for j in js]
+    fiches = [api(f"/player/{i}/landing") for i in ids]
+    vedettes = [f.get("featuredStats") or {} for f in fiches]
+    saisons = [(v.get("regularSeason") or {}).get("subSeason") for v in vedettes]
+    for j, s in zip(js, saisons):
+        if not s:
+            st.info(f'Pas de statistiques récentes en NHL pour {j["name"]}.')
+            return
+    logs_ = {i: api_log(i) for i in ids}
+    c1, c2 = st.columns(2)
+    for c, j, f, v in zip((c1, c2), js, fiches, vedettes):
+        team = f.get("currentTeamAbbrev")
+        sous = versus(team, *gmap[team]) if team in gmap else f'<div class="vs">{esc(team or "Sans équipe")}</div>'
+        etat = (blesses() or {}).get((team, cle_nom(j["name"])))
+        alerte = f'<div class="why">🚑 {"Incertain" if etat[1] == "Day-To-Day" else "Blessé / absent"}</div>' if etat else ""
+        c.markdown(
+            f'<div class="card team" style="--t:{tcolor(team)}"><div class="who">{avatar(f.get("headshot"), team, small=True) if team else ""}'
+            f'<div><div class="name">{esc(j["name"])}</div>{sous}</div></div>'
+            f'<div class="muted" style="margin-top:8px">Saison {saison_txt(v["season"])}</div>{alerte}</div>',
+            unsafe_allow_html=True,
+        )
+
+    # (libellé, valeurs, format, le plus haut est le mieux ; None = juste une info)
+    lignes = [("Matchs joués", [s.get("gamesPlayed", 0) for s in saisons], "{:.0f}", None)]
+    if gardien:
+        lignes += [
+            ("Victoires", [s.get("wins", 0) for s in saisons], "{:.0f}", True),
+            ("% d'arrêts", [100 * s.get("savePctg", 0) for s in saisons], "{:.1f}", True),
+            ("Buts pris/match", [s.get("goalsAgainstAvg", 0) for s in saisons], "{:.2f}", False),
+            ("Blanchissages", [s.get("shutouts", 0) for s in saisons], "{:.0f}", True),
+        ]
+    else:
+        def par_match(cle):
+            return [s.get(cle, 0) / max(s.get("gamesPlayed", 0), 1) for s in saisons]
+
+        def reussite(cat, n):
+            return [stats_for(logs_[i], CATS[cat], n)["pct"] for i in ids]
+
+        lignes += [
+            ("Buts/match", par_match("goals"), "{:.2f}", True),
+            ("Passes/match", par_match("assists"), "{:.2f}", True),
+            ("Points/match", par_match("points"), "{:.2f}", True),
+            ("Tirs/match", par_match("shots"), "{:.1f}", True),
+            ("Minutes/match", [minutes(logs_[i]) for i in ids], "{:.1f}", True),
+            ("A marqué (10 derniers)", reussite("⚽ Buteurs", 10), "{:.0f} %", True),
+            ("A fait une passe (10 derniers)", reussite("🎯 Passeurs", 10), "{:.0f} %", True),
+            ("A pris un point (10 derniers)", reussite("⭐ Points", 10), "{:.0f} %", True),
+        ]
+        ch = chances_du_jour(js, logs_)
+        if ch:
+            for nom, col in (("Chance de marquer", "p_but"), ("Chance de passe", "p_passe"), ("Chance de point", "p_point")):
+                lignes.append((f"🎯 {nom}, prochain match", [ch.get(i, {}).get(col) for i in ids], "{:.0f} %", True))
+
+    def cellule(vals, k, fmt, haut):
+        if vals[k] is None:
+            return '<td style="text-align:center">-</td>'
+        autre = vals[1 - k]
+        textes = [None if v is None else fmt.format(v) for v in vals]
+        mieux = haut is not None and autre is not None and textes[0] != textes[1] and (vals[k] > autre) == haut
+        style = "color:#5ee79a;font-weight:700" if mieux else ""
+        return f'<td style="text-align:center;{style}">{textes[k]}{" ◀" if mieux else ""}</td>'
+
+    corps = "".join(
+        f'<tr><td>{esc(nom)}</td>{cellule(v, 0, fmt, haut)}{cellule(v, 1, fmt, haut)}</tr>' for nom, v, fmt, haut in lignes
+    )
+    st.markdown(
+        f'<div class="card"><table style="width:100%"><tr><th style="text-align:left"></th><th>{esc(j1["name"])}</th>'
+        f'<th>{esc(j2["name"])}</th></tr>{corps}</table></div>',
+        unsafe_allow_html=True,
+    )
+    note = "Le meilleur des deux est en vert. Les 10 derniers matchs montrent la forme, mais ne prédisent pas bien le prochain match."
+    if not gardien:
+        note += " Pour choisir, regarde surtout les lignes 🎯 (affichées si le joueur a un match à venir et assez joué la saison passée)."
+    st.caption(note)
 
 
 def fiche_joueur(nom, pid):
@@ -1688,6 +2196,7 @@ with st.expander("⚙️ Réglages (jour, équipes…)"):
 
 games = games_of_day(jour)
 gmap = games_map(games)
+fatigue = equipes_fatiguees(jour)
 
 affiches = "".join(
     f'<span><img src="{logo_url(g["awayTeam"]["abbrev"])}" alt="{g["awayTeam"]["abbrev"]}">@'
@@ -1701,7 +2210,11 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-page = nav(["🏠 Matchs", "🔎 Recherche", "🔥 Joueurs", "🆚 Face à face", "🚦 Je joue ?", "🎯 Paris", "🎰 Combiné", "📒 Mes paris", "⭐ Favoris"], "page")
+page = nav(
+    ["🏠 Matchs", "🔴 Direct", "🔎 Recherche", "🔥 Joueurs", "🏒 Équipes", "🆚 Face à face", "🚦 Je joue ?", "🎯 Paris", "🎰 Combiné",
+     "🧾 Résultats IA", "📒 Mes paris", "⭐ Favoris"],
+    "page",
+)
 
 if toutes:
     standings = safe_api("/standings/now", {}).get("standings", [])
@@ -1736,6 +2249,18 @@ if page == "📒 Mes paris":
 
 if page == "🔎 Recherche":
     recherche_page()
+    st.stop()
+
+if page == "🔴 Direct":
+    direct_page()
+    st.stop()
+
+if page == "🏒 Équipes":
+    equipes_page(games)
+    st.stop()
+
+if page == "🧾 Résultats IA":
+    resultats_ia_page()
     st.stop()
 
 if not teams:
