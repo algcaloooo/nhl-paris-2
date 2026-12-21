@@ -1,5 +1,5 @@
 """
-NHL PARIS v11 : nouvelle interface, comptes et abonnement (éteints tant que les Secrets ne sont pas remplis), paris de l'IA à enregistrer, ajout d'un pari déjà fait, direct, équipes, résultats de l'IA, bilan par type, comparateur, recherche de joueur, chargement régulier, je joue ou pas, blessés, gardiens, temps de jeu, % corrigés sur les vrais résultats, face à face, combiné à la cote demandée, suivi de mes paris
+NHL PARIS v12 : interface aux couleurs des équipes, comptes et abonnement (éteints tant que les Secrets ne sont pas remplis), paris de l'IA à enregistrer, ajout d'un pari déjà fait, direct, équipes, résultats de l'IA, bilan par type, comparateur, recherche de joueur, chargement régulier, je joue ou pas, blessés, gardiens, temps de jeu, % corrigés sur les vrais résultats, face à face, combiné à la cote demandée, suivi de mes paris
 -----------------------------------------------------
 Installation : pip install streamlit pandas requests anthropic
 Lancement    : streamlit run nhl_paris.py
@@ -103,14 +103,14 @@ st.set_page_config(page_title="NHL Paris", page_icon=":material/sports_hockey:",
 # Thème sombre pour les menus, curseurs et tableaux (sans fichier de config à part)
 THEME = {
     "theme.base": "dark",
-    "theme.primaryColor": "#3b82f6",
-    "theme.backgroundColor": "#0b0f17",
-    "theme.secondaryBackgroundColor": "#161d2b",
-    "theme.textColor": "#e6eaf2",
+    "theme.primaryColor": "#f0384a",
+    "theme.backgroundColor": "#0a1230",
+    "theme.secondaryBackgroundColor": "#18234f",
+    "theme.textColor": "#f1f4ff",
     "client.toolbarMode": "minimal",
 }
 try:
-    if st.get_option("theme.base") != "dark" and not st.session_state.get("_theme"):
+    if st.get_option("theme.primaryColor") != THEME["theme.primaryColor"] and not st.session_state.get("_theme"):
         st.session_state["_theme"] = True
         for _k, _v in THEME.items():
             st._config.set_option(_k, _v)
@@ -139,109 +139,168 @@ def logo_url(ab):
 
 CSS = """
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-:root{--bg:#0b0f17;--surf:#121826;--surf2:#1a2232;--line:rgba(255,255,255,.09);--ink:#e6eaf2;--soft:#9aa6b8;--acc:#3b82f6;--ok:#34c77b;--ko:#f06a6a}
-.stApp{background:var(--bg);color:var(--ink)}
-.stApp,.stApp [data-testid="stMarkdownContainer"],.stApp p,.stApp label,.stApp input,.stApp button,.stApp textarea,.stApp li,.stApp td,.stApp th{font-family:Inter,system-ui,-apple-system,'Segoe UI',sans-serif}
+@import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,600;0,700;1,700;1,800&family=Barlow:wght@400;500;600;700&display=swap');
+:root{--bg:#0a1230;--surf:#141e47;--surf2:#1d2a5c;--line:rgba(160,182,255,.16);--ink:#f1f4ff;--soft:#aab6dc;--acc:#f0384a;--ok:#4fe08f;--ko:#ff8590;--gros:'Barlow Condensed','Arial Narrow',sans-serif}
+.stApp{color:var(--ink);background:radial-gradient(900px 420px at 50% -140px,#3d5bc4 0,rgba(61,91,196,0) 100%) no-repeat,var(--bg)}
+.stApp,.stApp [data-testid="stMarkdownContainer"],.stApp p,.stApp label,.stApp input,.stApp button,.stApp textarea,.stApp li,.stApp td,.stApp th{font-family:Barlow,system-ui,-apple-system,'Segoe UI',sans-serif}
 .stApp [data-testid="stIconMaterial"]{font-family:'Material Symbols Rounded'}
-[data-testid="stHeader"]{background:transparent;height:2.4rem}
-.block-container{padding-top:1.4rem;padding-bottom:5rem;max-width:940px}
+[data-testid="stHeader"]{background:transparent;height:2.4rem;pointer-events:none}
+[data-testid="stHeader"] button,[data-testid="stHeader"] a{pointer-events:auto}
+.block-container{padding-top:1.3rem;padding-bottom:5rem;max-width:980px}
 [data-testid="stMarkdownContainer"] img{max-width:none}
-[data-testid="stExpander"] details{background:var(--surf);border:1px solid var(--line);border-radius:10px}
-[data-testid="stExpander"] summary p{font-size:.88rem;font-weight:500;color:var(--soft)}
-.stButton button,.stLinkButton a,.stDownloadButton button{border-radius:8px;font-weight:600;min-height:42px}
-
-/* menu */
-.st-key-nav1{border-bottom:1px solid var(--line);margin-top:4px}
-.st-key-nav1 [role]>button:first-child{margin-left:-2px!important}
-.st-key-nav2{margin:-6px 0 -4px}
-.st-key-nav1 button,.st-key-nav2 button{border:0!important;background:transparent!important;border-radius:0!important;color:var(--soft)!important;margin:0!important}
-.st-key-nav1 button{padding:10px 16px!important;min-height:46px;border-bottom:2px solid transparent!important}
-.st-key-nav1 button p{font-size:1rem;font-weight:600}
-.st-key-nav1 button:is([kind$="Active"],[aria-checked="true"],[aria-pressed="true"]){color:#fff!important;border-bottom-color:var(--acc)!important}
-.st-key-nav2 button{padding:6px 12px!important;min-height:38px;border-radius:8px!important}
-.st-key-nav2 button p{font-size:.88rem;font-weight:500}
-.st-key-nav2 button:is([kind$="Active"],[aria-checked="true"],[aria-pressed="true"]){color:#fff!important;background:var(--surf2)!important}
-.st-key-nav1 button:hover,.st-key-nav2 button:hover{color:#fff!important}
-.st-key-nav1 button:focus-visible,.st-key-nav2 button:focus-visible{outline:2px solid var(--acc)!important;outline-offset:-2px}
 
 /* en-tête */
-.hero .t{font-size:1.45rem;font-weight:700;letter-spacing:-.02em;color:#fff;white-space:nowrap}
-.hero .t em{font-style:normal;color:var(--acc)}
-.hero .s{color:var(--soft);font-size:.85rem;text-align:right}
-.strip{display:flex;gap:8px;margin-top:14px;overflow-x:auto;scrollbar-width:none}
-.strip::-webkit-scrollbar{display:none}
-.strip span{flex:none;display:flex;align-items:center;gap:6px;background:var(--surf);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:.78rem;font-weight:500;color:var(--soft)}
-.strip b{color:#fff;font-weight:600;margin:0 4px;font-variant-numeric:tabular-nums;white-space:nowrap}
-.strip img{width:20px;height:20px;object-fit:contain}
+.hero{margin-bottom:14px;display:flex;align-items:center;gap:12px}
+.hero .ico{font-family:'Material Symbols Rounded';font-size:28px;line-height:1;width:46px;height:46px;display:grid;place-items:center;flex:none;border-radius:14px;background:var(--acc);color:#fff;overflow:hidden;font-feature-settings:'liga'}
+.hero .t{font:italic 800 2.1rem/1 var(--gros);color:#fff;white-space:nowrap}
+.hero .s{margin-left:auto;text-align:right;color:#cfd9ff;font-size:.84rem;line-height:1.35}
+.hero .s b{color:#fff}
 
-.sec{font-weight:700;font-size:1.25rem;line-height:1.25;letter-spacing:-.01em;margin:18px 0 4px;color:#fff}
-.sub{color:var(--soft);font-size:.9rem;line-height:1.5;margin:0 0 14px;max-width:65ch}
+/* onglets : la barre principale reste visible en haut */
+:is([data-testid="stLayoutWrapper"],[data-testid="stVerticalBlockBorderWrapper"]):has(>.st-key-nav1){position:sticky;top:8px;z-index:990}
+.st-key-nav1,.st-key-nav2{width:100%}
+:is(.st-key-nav1,.st-key-nav2) :is([data-testid="stElementContainer"],[data-testid="stButtonGroup"],[role="radiogroup"],[role="group"]){width:100%!important;max-width:none!important;display:flex;flex-wrap:nowrap!important}
+:is(.st-key-nav1,.st-key-nav2) label[data-testid="stWidgetLabel"]{display:none!important}
+.st-key-nav1 [data-testid="stButtonGroup"]{background:#1b2859;border:1px solid var(--line);border-radius:20px;padding:6px;box-shadow:0 10px 26px rgba(3,7,26,.5)}
+.st-key-nav1 :is([role="radiogroup"],[role="group"]){gap:4px}
+:is(.st-key-nav1,.st-key-nav2) button{flex:1 1 0!important;min-width:0!important;border:0!important;margin:0!important;background:transparent!important;color:#c5d0f5!important;transition:background .15s,color .15s}
+.st-key-nav1 button{height:auto!important;min-height:60px!important;padding:7px 4px!important;border-radius:15px!important}
+.st-key-nav1 button p{font-size:.92rem;font-weight:600;line-height:1.2;text-align:center}
+.st-key-nav1 button span:has(>span [data-testid="stIconMaterial"]){flex-direction:column!important;gap:1px!important}
+.st-key-nav1 button [data-testid="stIconMaterial"]{font-size:1.75rem!important;width:auto!important;height:auto!important;line-height:1.1!important}
+.st-key-nav1 button:is([kind$="Active"],[aria-checked="true"],[aria-pressed="true"]){background:#fff!important;color:#0a1230!important}
+.st-key-nav1 button:is([kind$="Active"],[aria-checked="true"],[aria-pressed="true"]) [data-testid="stIconMaterial"]{color:var(--acc)!important}
+.st-key-nav2 :is([role="radiogroup"],[role="group"]){gap:6px}
+.st-key-nav2 button{min-height:44px!important;height:auto!important;padding:6px 8px!important;border-radius:999px!important;background:rgba(255,255,255,.07)!important}
+.st-key-nav2 button p{font-size:.94rem;font-weight:600;white-space:nowrap}
+.st-key-nav2 button{flex:1 1 auto!important}
+.st-key-nav2 button:is([kind$="Active"],[aria-checked="true"],[aria-pressed="true"]){background:var(--acc)!important;color:#fff!important}
+@media(hover:hover){.st-key-nav1 button:not([aria-checked="true"]):hover,.st-key-nav2 button:not([aria-checked="true"]):hover{background:rgba(255,255,255,.14)!important;color:#fff!important}}
+.stApp button:focus-visible{outline:3px solid #9db4ff!important;outline-offset:2px}
+
+/* jour + réglages sur une ligne */
+.st-key-jour{flex-direction:row!important;flex-wrap:nowrap!important;align-items:center;justify-content:space-between;gap:8px!important}
+.st-key-jour>*{width:auto!important;flex:none}
+.st-key-jour [data-testid="stButtonGroup"] button{padding:4px 11px!important;min-height:38px!important}
+.st-key-jour [data-testid="stPopover"] button{border-radius:999px;min-height:38px;padding:4px 12px;background:transparent;border:1px solid var(--line)}
+
+/* autres choix (Buteurs / Passeurs...) */
+[data-testid="stMain"] [data-testid="stButtonGroup"] button{border-color:var(--line)!important}
+[data-testid="stButtonGroup"] button p{font-weight:600}
+:is(.st-key-jour,.stApp) [data-testid="stElementContainer"]:not(.st-key-rubrique):not([class*="st-key-page_"]) [data-testid="stButtonGroup"] button:is([kind$="Active"],[aria-checked="true"],[aria-pressed="true"]){background:#fff!important;color:#0a1230!important;border-color:#fff!important}
+
+/* boutons, champs, volets */
+.stButton button:not([kind="tertiary"]),.stLinkButton a,.stDownloadButton button{border-radius:14px;font-weight:700;min-height:46px;padding:0 20px}
+.stButton button p,.stLinkButton a p{font-weight:700}
+[data-baseweb="select"]>div,[data-baseweb="input"],[data-testid="stNumberInputContainer"],[data-testid="stTextInputRootElement"]{border-radius:14px!important}
+[data-testid="stExpander"] details{background:var(--surf);border:1px solid var(--line);border-radius:16px}
+[data-testid="stExpander"] summary{min-height:48px}
+[data-testid="stExpander"] summary p{font-size:.96rem;font-weight:600;color:#dbe3ff}
+[data-testid="stAlertContainer"]{border-radius:16px}
+
+.sec{font:italic 800 2.05rem/1.05 var(--gros);margin:14px 0 4px;color:#fff}
+.sec2{display:flex;align-items:center;gap:8px;font:italic 700 1.5rem/1.1 var(--gros);margin:12px 0 2px;color:#fff}
+.sec2 img{width:36px;height:36px;object-fit:contain}
+.sub{color:var(--soft);font-size:1rem;line-height:1.5;margin:0 0 12px;max-width:62ch}
+
+/* affiche de match */
+.aff{position:relative;z-index:1;overflow:hidden;border-radius:22px;margin-bottom:10px;color:#fff;background:linear-gradient(180deg,rgba(6,11,34,.05),rgba(6,11,34,.55)),linear-gradient(104deg,var(--t) 0 49.6%,#fff 49.6% 50.2%,var(--t2) 50.2%);box-shadow:0 10px 24px rgba(3,7,26,.4)}
+.moitie{position:absolute;top:0;bottom:0;left:0;width:47%;overflow:hidden}
+.moitie.d{left:auto;right:0}
+.moitie img{position:absolute;top:-25%;left:-22%;width:135%;height:150%;object-fit:contain;opacity:.17}
+.moitie.d img{left:auto;right:-22%}
+.duel{position:relative;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:6px;padding:18px 12px}
+.eqp{position:relative;display:flex;flex-direction:column;align-items:center;text-align:center;min-width:0}
+.eqp img{width:78px;height:62px;object-fit:contain;filter:drop-shadow(0 5px 8px rgba(0,0,0,.45))}
+.eqp b{font:700 1.3rem/1.05 var(--gros);margin-top:6px;text-shadow:0 1px 6px rgba(0,0,0,.5)}
+.eqp small{font-size:.8rem;margin-top:3px;color:#fff;text-shadow:0 1px 4px rgba(0,0,0,.7)}
+.mid{position:relative;text-align:center;background:rgba(7,12,36,.86);border-radius:16px;padding:10px 13px 11px}
+.gros{font:italic 800 2.2rem/1 var(--gros);white-space:nowrap;font-variant-numeric:tabular-nums;margin-bottom:6px}
+.mid .gros:last-child{margin-bottom:0}
+.bas{position:relative;background:rgba(7,12,36,.78);padding:10px 16px 11px}
+.aff.grand .duel{padding:38px 14px}
+.aff.grand .eqp img{width:min(29vw,170px);height:min(23vw,130px)}
+.aff.grand .eqp b{font-size:clamp(1.55rem,5vw,2.4rem);font-style:italic;font-weight:800}
+.aff.grand .gros{font-size:clamp(2.6rem,8vw,4rem)}
+.duo{display:flex;align-items:center;gap:4px}
+.duo b{font:700 1.3rem/1 var(--gros);min-width:2.3em}.duo b:last-child{text-align:right}
+.duo i{height:10px;border-radius:5px 2px 2px 5px;background:#fff}
+.duo i.d{border-radius:2px 5px 5px 2px;background:rgba(255,255,255,.32)}
+.leg-duo{text-align:center;font-size:.8rem;color:#cfd9ff;margin-top:5px}
 
 /* cartes */
-.card{position:relative;overflow:hidden;background:var(--surf);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:12px;color:var(--ink)}
+.card{position:relative;overflow:hidden;background:var(--surf);border:1px solid var(--line);border-radius:20px;padding:16px;margin-bottom:10px;color:var(--ink)}
 .card b{color:#fff}
-.card.team::before,.leg::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--t)}
-.card.duel{padding-top:19px}
-.card.duel::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;background:linear-gradient(90deg,var(--t) 50%,var(--t2) 50%)}
+.card.team{padding:0}
+.card.suite{margin-top:-22px;padding-top:26px;border-radius:0 0 20px 20px}
+.corps{padding:14px 16px 16px}
+.ban{position:relative;overflow:hidden;display:flex;align-items:center;gap:12px;min-height:116px;padding:0 16px 0 122px;background:linear-gradient(90deg,rgba(6,11,34,0) 20%,rgba(6,11,34,.62)),var(--t)}
+.ban .wm{position:absolute;right:-26px;top:-34px;width:210px;height:190px;object-fit:contain;opacity:.16}
+.ban .cut{position:absolute;left:4px;bottom:0;width:114px;height:114px;object-fit:contain;object-position:bottom;filter:drop-shadow(0 4px 10px rgba(0,0,0,.45))}
+.ban .cut.eq{left:16px;bottom:14px;width:88px;height:88px}
+.ban .txt{position:relative;flex:1;min-width:0;padding:12px 0}
+.tag{display:inline-block;background:#fff;color:#0a1230;font-weight:700;font-size:.8rem;border-radius:7px;padding:2px 9px;margin-bottom:6px}
+.nom{font:italic 800 1.6rem/1 var(--gros);color:#fff;text-shadow:0 1px 8px rgba(0,0,0,.45)}
+.ban .vs{color:#fff;text-shadow:0 1px 5px rgba(0,0,0,.6)}
+.ring{position:relative;flex:none;width:74px;height:74px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--c) var(--p),rgba(255,255,255,.25) 0)}
+.ring b{width:60px;height:60px;border-radius:50%;background:#0b1333;display:flex;align-items:center;justify-content:center;font:700 1.75rem/1 var(--gros)}
+.ring small{font-size:.95rem;margin-left:1px}
+.big{position:relative;flex:none;font:italic 800 2.7rem/.95 var(--gros);text-align:center;color:#fff;font-variant-numeric:tabular-nums}
+.big small{display:block;font:500 .78rem/1.2 Barlow,sans-serif;color:#fff;margin-top:4px;max-width:78px}
 .row{display:flex;justify-content:space-between;align-items:center;gap:12px}
-.tete{margin-bottom:14px}
-.pied{margin-top:12px;padding-top:12px;border-top:1px solid var(--line);font-size:.88rem;color:var(--soft)}
-.pied b{font-size:1.1rem;font-variant-numeric:tabular-nums}
-.who{display:flex;align-items:center;gap:14px;min-width:0}
-.ava{position:relative;flex:none;width:60px;height:60px}
-.ava .ph{width:60px;height:60px;border-radius:50%;object-fit:cover;background:var(--surf2);display:block}
-.ava .ph.eq{object-fit:contain;padding:5px;box-sizing:border-box;background:none}
-.ava .lg{position:absolute;right:-6px;bottom:-4px;width:26px;height:26px;border-radius:50%;background:var(--surf);padding:3px;object-fit:contain;box-sizing:border-box}
-.ava.sm,.ava.sm .ph{width:44px;height:44px}
-.ava.sm .lg{width:20px;height:20px;right:-5px;bottom:-3px;padding:2px}
-.name{font-size:1.05rem;font-weight:600;line-height:1.25;color:#fff}
-.rang{display:inline-block;min-width:1.6em;color:var(--soft);font-weight:500;font-variant-numeric:tabular-nums}
-.vs{display:flex;align-items:center;flex-wrap:wrap;gap:5px;font-size:.82rem;color:var(--soft);margin-top:3px}
-.vs img{width:18px;height:18px;object-fit:contain}
-.pari{font-size:.84rem;font-weight:500;color:var(--ink);margin-top:3px}
-.tm{display:flex;flex-direction:column;align-items:center;gap:6px;width:112px;text-align:center}
-.tm img{width:56px;height:56px;object-fit:contain}
-.tm span{font-weight:600;font-size:.92rem;line-height:1.2;color:#fff}
-.mid{text-align:center}
-.time,.score{font-size:1.75rem;font-weight:700;letter-spacing:-.02em;color:#fff;line-height:1.1;white-space:nowrap;font-variant-numeric:tabular-nums}
-.muted{color:var(--soft);font-size:.82rem;line-height:1.45}
-.big{font-size:1.7rem;font-weight:700;letter-spacing:-.02em;line-height:1.05;text-align:right;color:#fff;white-space:nowrap;font-variant-numeric:tabular-nums}
-.big small{display:block;font-size:.75rem;font-weight:400;letter-spacing:0;color:var(--soft);margin-top:4px}
-.form{display:flex;gap:3px;margin:14px 0 8px}
-.form i{flex:1;height:6px;border-radius:2px;background:rgba(255,255,255,.12)}
+.pied{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:12px;font-weight:600;font-size:.95rem;line-height:1.3}
+.card .pied b{flex:none;background:#fff;color:#0a1230;font:700 1.55rem/1 var(--gros);border-radius:12px;padding:9px 16px}
+.who{display:flex;align-items:center;gap:12px;min-width:0}
+.ava{flex:none;width:56px;height:56px;border-radius:15px;overflow:hidden;background:linear-gradient(180deg,rgba(255,255,255,.18),rgba(6,11,34,.3)),var(--t)}
+.ava img{width:100%;height:100%;object-fit:cover;display:block}
+.ava.eq img{object-fit:contain;padding:7px;box-sizing:border-box}
+.name{font:700 1.28rem/1.1 var(--gros);color:#fff}
+.vs{display:flex;align-items:center;flex-wrap:wrap;gap:3px;font-size:.88rem;color:var(--soft);margin-top:4px}
+.vs img{width:22px;height:22px;object-fit:contain}
+.pari{font-size:.9rem;font-weight:600;color:#fff;margin-top:3px}
+.muted{color:var(--soft);font-size:.9rem;line-height:1.45}
+.form{display:flex;gap:4px;margin:2px 3px 11px}
+.form i{flex:1;height:14px;border-radius:3px;transform:skewX(-14deg);background:rgba(255,255,255,.13)}
 .form i.on{background:var(--ok)}
-.badge{display:inline-block;padding:3px 9px;border-radius:6px;font-size:.74rem;font-weight:600;white-space:nowrap}
-.b-fut{background:rgba(59,130,246,.18);color:#8db9ff}
-.b-live{background:#c93340;color:#fff}
-.b-end{background:rgba(255,255,255,.09);color:#c3ccda}
-.b-win{background:rgba(52,199,123,.17);color:#62dc9d}
-.b-lose{background:rgba(240,106,106,.17);color:#ff9a9a}
-.chip{font-weight:600;font-size:.92rem;color:#fff}
-.jauge{flex:none;width:84px;text-align:right}
-.jauge b{font-size:1.7rem;font-weight:700;letter-spacing:-.02em;line-height:1.1;font-variant-numeric:tabular-nums}
-.jauge i{display:block;height:4px;margin-top:6px;border-radius:2px;background:linear-gradient(90deg,var(--c) var(--p),rgba(255,255,255,.12) var(--p))}
-.why{margin-top:14px;font-size:.86rem;line-height:1.5;color:var(--soft)}
-.alerte{color:var(--ko);font-weight:600}
-.hint{margin-top:12px;font-size:.88rem;line-height:1.5;color:var(--ink)}
-.hint b{color:#fff}
-.leg{position:relative;overflow:hidden;display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 12px 12px 15px;margin-top:8px;border-radius:8px;font-size:.88rem;background:var(--surf2)}
-.leg .name{font-size:.98rem}
-.leg .odd{text-align:right;flex:none;font-size:.76rem;color:var(--soft);line-height:1.6}
-.leg .odd b{font-size:1.15rem;font-weight:700;line-height:1.2;display:block;font-variant-numeric:tabular-nums}
-.total{display:flex;gap:8px;margin-top:14px}
-.total div{flex:1;min-width:0;background:var(--surf2);border-radius:8px;padding:10px 6px;text-align:center;font-size:.75rem;line-height:1.35;color:var(--soft)}
-.total b{display:block;font-size:1.2rem;font-weight:700;letter-spacing:-.01em;line-height:1.3;color:#fff;font-variant-numeric:tabular-nums}
+.badge{display:inline-block;padding:4px 10px;border-radius:8px;font-size:.8rem;font-weight:700;white-space:nowrap}
+.b-clair{background:rgba(255,255,255,.18);color:#fff}
+.b-fut{background:rgba(125,156,255,.24);color:#c3d1ff}
+.b-live{background:var(--acc);color:#fff}
+.b-end{background:rgba(255,255,255,.14);color:#dbe3ff}
+.b-win{background:#1c7a49;color:#fff}
+.b-lose{background:#a02336;color:#fff}
+.chip{font-weight:700;font-size:1rem;color:#fff}
+.why{margin-top:10px;font-size:.92rem;line-height:1.5;color:var(--soft)}
+.verdict{font:italic 800 1.9rem/1 var(--gros)}
+.alerte{display:inline-block;margin-top:9px;background:#a02336;color:#fff;font-weight:700;font-size:.84rem;border-radius:8px;padding:4px 10px}
+.hint{margin-top:10px;font-size:.96rem;line-height:1.5;color:var(--ink)}
+.leg{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 14px 10px 10px;margin-top:8px;border-radius:16px;background:var(--surf2)}
+.leg .odd{text-align:right;flex:none;font-size:.8rem;color:var(--soft);line-height:1.5}
+.leg .odd b{font:700 1.6rem/1 var(--gros);display:block;font-variant-numeric:tabular-nums}
+.leg .odd .badge{margin-top:4px}
+.total{display:flex;gap:8px}
+.combo .total{position:relative;margin:16px -16px 0;padding:16px 16px 0;border-top:2px dashed rgba(160,182,255,.35)}
+.combo .total::before,.combo .total::after{content:"";position:absolute;top:-12px;width:22px;height:22px;border-radius:50%;background:var(--bg)}
+.combo .total::before{left:-12px}.combo .total::after{right:-12px}
+.total div{flex:1;min-width:0;background:var(--surf2);border-radius:14px;padding:11px 6px;text-align:center;font-size:.84rem;line-height:1.3;color:var(--soft)}
+.total b{display:block;font:700 1.65rem/1.1 var(--gros);color:#fff;font-variant-numeric:tabular-nums}
 .total .ok b{color:var(--ok)}
 .total .ko b{color:var(--ko)}
 .card table{border-collapse:collapse}
-.card table th{color:var(--soft)!important;font-weight:500!important;font-size:.8rem}
-.card table th,.card table td{border:0!important;border-bottom:1px solid var(--line)!important;padding:9px 6px!important;font-variant-numeric:tabular-nums}
+.card table th{color:var(--soft)!important;font-weight:600!important;font-size:.84rem}
+.card table td{font-size:.92rem}
+.card table th,.card table td{border:0!important;border-bottom:1px solid var(--line)!important;padding:10px 6px!important;font-variant-numeric:tabular-nums}
 .card table tr:last-child td{border-bottom:0!important}
-@media(max-width:480px){
- .card{padding:14px}.tm{width:92px}.tm img{width:46px;height:46px}.time,.score{font-size:1.5rem}
- .st-key-nav1 button{padding:10px 8px!important}.st-key-nav1 button p{font-size:.92rem}.st-key-nav2 button{padding:6px 7px!important}.st-key-nav2 button p{font-size:.82rem}
- .ava,.ava .ph{width:52px;height:52px}
+@media(max-width:640px){
+ .st-key-nav2 button :is([data-testid="stIconMaterial"],span:has(>[data-testid="stIconMaterial"])){display:none!important}
+ .st-key-nav2 button{padding:6px 4px!important}
+ .st-key-nav2 button p{font-size:.88rem}
+ .st-key-jour [data-testid="stPopover"] button p{display:none}
+ .st-key-jour [data-testid="stButtonGroup"] button{padding:4px 9px!important}
+ .st-key-jour [data-testid="stButtonGroup"] button p{font-size:.86rem}
+ .ban{padding:0 12px 0 104px;gap:8px}.ban .cut{width:100px;height:104px;left:2px}.ban .cut.eq{left:12px;width:78px;height:78px}
+ .nom{font-size:1.42rem}.big{font-size:2.3rem}.ring{width:66px;height:66px}.ring b{width:54px;height:54px;font-size:1.55rem}
+ .eqp img{width:68px;height:54px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
@@ -886,7 +945,7 @@ def compte_page():
         st.markdown(f'Abonné jusqu\'au {jour_txt(c["premium_jusqu"])}' if est_abonne() else "Compte gratuit")
     if st.button("Se déconnecter", key="deco"):
         st.logout()
-    with st.expander("Effacer mes données"):
+    with volet("Effacer mes données"):
         st.warning("Ton e-mail, tes paris et tes favoris seront effacés de l'appli pour toujours. Télécharge d'abord une sauvegarde dans Mes paris.")
         sur = st.checkbox("Oui, je veux tout effacer")
         if st.button("Effacer définitivement", disabled=not sur):
@@ -1103,32 +1162,52 @@ def _garder_choix(key):
         st.session_state[key] = st.session_state.get("_" + key)
 
 
-def nav(options, key, default=None):
+def nav(options, key, default=None, fmt=str):
     default = default or options[0]
     v = st.segmented_control(
-        "nav", options, default=default, key=key, label_visibility="collapsed", on_change=_garder_choix, args=(key,)
+        "nav", options, default=default, key=key, label_visibility="collapsed", format_func=fmt, on_change=_garder_choix, args=(key,)
     ) or default
     st.session_state["_" + key] = v
     return v
 
 
+# rubrique -> pages, avec leur icône
 MENU = {
-    "Matchs": ["Matchs du jour", "En direct", "Équipes"],
-    "Joueurs": ["Classement", "Recherche", "Face à face", "Favoris"],
-    "Paris": ["Sélections IA", "Combiné", "Vérifier une cote"],
-    "Suivi": ["Mes paris", "Résultats IA"],
+    "Matchs": {"Matchs du jour": "calendar_month", "En direct": "sensors", "Équipes": "shield"},
+    "Joueurs": {"Classement": "leaderboard", "Recherche": "search", "Face à face": "compare_arrows", "Favoris": "star"},
+    "Paris": {"Sélections IA": "auto_awesome", "Combiné": "layers", "Vérifier une cote": "fact_check"},
+    "Suivi": {"Mes paris": "receipt_long", "Résultats IA": "query_stats"},
+    "Compte": {"Mon compte": "person"},
 }
+ICONES = {"Matchs": "sports_hockey", "Joueurs": "groups", "Paris": "confirmation_number", "Suivi": "monitoring", "Compte": "account_circle"}
+
+
+SANS_JOUR = ("En direct", "Mes paris", "Résultats IA", "Mon compte")  # pages où le choix du jour ne sert pas
 
 
 def menu():
     """Deux niveaux : la rubrique, puis la page."""
-    rubriques = MENU | ({"Compte": ["Mon compte"]} if comptes_actifs() else {})
+    rubriques = [r for r in MENU if r != "Compte" or comptes_actifs()]
     with st.container(key="nav1"):
-        r = nav(list(rubriques), "rubrique")
-    if len(rubriques[r]) == 1:
-        return rubriques[r][0]
+        r = nav(rubriques, "rubrique", fmt=lambda x: f":material/{ICONES[x]}: {x}")
+    pages = MENU[r]
+    if len(pages) == 1:
+        return list(pages)[0]
     with st.container(key="nav2"):
-        return nav(rubriques[r], f"page_{r}")
+        return nav(list(pages), f"page_{r}", fmt=lambda x: f":material/{pages[x]}: {x}")
+
+
+def volet(titre, expanded=False):
+    """Volet dépliant rangé dans une boîte au nom de la page : on peut cacher ceux de la page d'avant pendant un chargement."""
+    VOLETS.append(titre)
+    return st.container(key=f"volet_{num_page()}_{len(VOLETS)}").expander(titre, expanded=expanded)
+
+
+VOLETS = []
+
+
+def num_page():
+    return [p for pages in MENU.values() for p in pages].index(page)
 
 
 def section(titre, sous=""):
@@ -1137,12 +1216,49 @@ def section(titre, sous=""):
         st.markdown(f'<div class="sub">{esc(sous)}</div>', unsafe_allow_html=True)
 
 
-def avatar(url, team, small=False):
-    cls = "ava sm" if small else "ava"
-    if not url:  # pari sur une équipe : son logo prend la place de la photo
-        return f'<div class="{cls}"><img class="ph eq" src="{logo_url(esc(team))}" alt="{esc(team)}"></div>'
-    photo = f'<img class="ph" src="{esc(url)}" alt="">'
-    return f'<div class="{cls}">{photo}<img class="lg" src="{logo_url(esc(team))}" alt="{esc(team)}"></div>'
+def avatar(url, team):
+    """Petite photo sur un carré à la couleur de l'équipe (ou le logo, pour un pari sur une équipe)."""
+    if not url or "/logos/" in url:
+        return f'<div class="ava eq"><img src="{logo_url(esc(team))}" alt="{esc(team)}"></div>'
+    return f'<div class="ava"><img src="{esc(url)}" alt=""></div>'
+
+
+def bandeau(photo, team, nom, sous, droite="", tag=""):
+    """Haut d'une fiche : grande photo détourée, couleur et logo de l'équipe."""
+    logo = logo_url(esc(team)) if team else ""
+    if photo and "/logos/" not in photo:
+        image = f'<img class="cut" src="{esc(photo)}" alt="">'
+    else:
+        image = f'<img class="cut eq" src="{logo}" alt="">' if logo else ""
+    fond = f'<img class="wm" src="{logo}" alt="">' if logo else ""
+    return (
+        f'<div class="ban">{fond}{image}<div class="txt">{f"<div class=tag>{esc(tag)}</div>" if tag else ""}'
+        f'<div class="nom">{esc(nom)}</div>{sous}</div>{droite}</div>'
+    )
+
+
+def affiche(a, h, centre, noms=None, sous=("", ""), bas="", grand=False):
+    """Affiche de match : une moitié par équipe."""
+    noms = noms or (a, h)
+
+    def cote(ab, nom, s, cls):
+        return (
+            f'<div class="moitie {cls}"><img src="{logo_url(esc(ab))}" alt=""></div><div class="eqp {cls}"><img src="{logo_url(esc(ab))}" alt="">'
+            f'<b>{esc(nom)}</b>{f"<small>{s}</small>" if s else ""}</div>'
+        )
+
+    return (
+        f'<div class="aff{" grand" if grand else ""}" style="--t:{tcolor(a)};--t2:{tcolor(h)}"><div class="duel">'
+        f'{cote(a, noms[0], sous[0], "g")}<div class="mid">{centre}</div>{cote(h, noms[1], sous[1], "d")}</div>'
+        f'{f"<div class=bas>{bas}</div>" if bas else ""}</div>'
+    )
+
+
+def barre_chances(pa, ph):
+    """Barre partagée entre les deux équipes (pourcentages)."""
+    return (
+        f'<div class="duo"><b>{pa:.0f}%</b><i style="flex:{pa:.0f}"></i><i class="d" style="flex:{ph:.0f}"></i><b>{ph:.0f}%</b></div>'
+    )
 
 
 def versus(team, opp, home, extra=""):
@@ -1159,43 +1275,40 @@ def fmt_pct(p):
     return f"{v:.0f}%" if v >= 10 else (f"{v:.1f}%" if v >= 1 else f"{v:.2f}%")
 
 
-def ring(p, color="var(--acc)"):
-    """Pourcentage avec sa jauge."""
-    return f'<div class="jauge" style="--c:{color};--p:{p:.0f}%"><b>{p:.0f}%</b><i></i></div>'
+def ring(p, color="#fff"):
+    """Pourcentage dans son cercle."""
+    return f'<div class="ring" style="--c:{color};--p:{p:.0f}%"><b>{p:.0f}<small>%</small></b></div>'
 
 
-def game_card(g):
+def game_card(g, grand=False):
     a, h = g["awayTeam"], g["homeTeam"]
-    try:
-        heure = datetime.fromisoformat(g["startTimeUTC"].replace("Z", "+00:00")).astimezone(PARIS).strftime("%H:%M")
-    except Exception:
-        heure = "?"
     etat = g.get("gameState", "")
     if etat in ("LIVE", "CRIT"):
         badge = '<span class="badge b-live">En direct</span>'
     elif etat in ("FINAL", "OFF"):
         badge = '<span class="badge b-end">Terminé</span>'
     else:
-        badge = '<span class="badge b-fut">À venir</span>'
-
-    def team(t):
-        nom = t.get("commonName", {}).get("default") or t["abbrev"]
-        repos = '<div class="muted">a joué hier</div>' if t["abbrev"] in fatigue else ""
-        return f'<div class="tm"><img src="{logo_url(esc(t["abbrev"]))}" alt=""><span>{esc(nom)}</span>{repos}</div>'
-
+        badge = f'<span class="badge b-clair">{"Prochain match" if grand else "À venir"}</span>'
     if a.get("score") is not None and h.get("score") is not None:
-        mid = f'<div class="score">{a["score"]} - {h["score"]}</div>'
+        gros = f'{a["score"]} - {h["score"]}'
     else:
-        mid = f'<div class="time">{esc(heure)}</div>'
+        gros = heure_paris(g["startTimeUTC"])
+    bas = ""
+    if etat in ("FUT", "PRE") and (secret("ABONNEMENT", False) is not True or est_abonne()):
+        if c := chances_match(a["abbrev"], h["abbrev"], classement(), fatigue):
+            pa = round(100 * c[a["abbrev"]]["victoire"])
+            bas = barre_chances(pa, 100 - pa) + '<div class="leg-duo">Chances de victoire, prolongation incluse</div>'
     st.markdown(
-        f'<div class="card duel" style="--t:{tcolor(a["abbrev"])};--t2:{tcolor(h["abbrev"])}">'
-        f'<div class="row">{team(a)}<div class="mid">{mid}<div style="margin-top:8px">{badge}</div>'
-        f'<div class="muted" style="margin-top:6px">{"heure de Paris" if a.get("score") is None else f"début {esc(heure)}"}</div></div>{team(h)}</div></div>',
+        affiche(
+            a["abbrev"], h["abbrev"], f'<div class="gros">{gros}</div>{badge}',
+            [x.get("commonName", {}).get("default") or x["abbrev"] for x in (a, h)],
+            ["a joué hier" if x["abbrev"] in fatigue else "" for x in (a, h)], bas, grand,
+        ),
         unsafe_allow_html=True,
     )
     if etat not in ("FUT", "PRE"):
         return
-    with st.expander(f'Gardiens et blessés : {a["abbrev"]} @ {h["abbrev"]}'):
+    with volet(f'Gardiens et blessés : {a["abbrev"]} @ {h["abbrev"]}'):
         bl, gd = blesses(), gardiens()
         for ab in (a["abbrev"], h["abbrev"]):
             nom, sur = gd.get(ab, ("pas encore connu", None))
@@ -1210,8 +1323,6 @@ def game_card(g):
 
 def player_card(r, s, cfg, tag, fav, rank=None, note=None):
     pct = s["pct"]
-    medal = f'<span class="rang">{rank}</span>' if rank else ""
-    star = ' <span class="badge b-fut">Favori</span>' if fav else ""
     if cfg["key"] == "shots":
         big, bigsub = f'{s["avg"]:.1f}', "tirs / match"
         line = f'{s["hits"]}/{s["k"]} matchs à 3+ tirs'
@@ -1223,20 +1334,19 @@ def player_card(r, s, cfg, tag, fav, rank=None, note=None):
     team = r["Équipe"]
     lg = logs.get(r["id"], [])
     infos = f'<div class="muted">Temps de jeu : {esc(toi_txt(minutes(lg[:5]), minutes(lg)))}</div>' if lg else ""
+    tag = " · ".join(([f"N° {rank}"] if rank else []) + (["Favori"] if fav else []))
     b = (blesses() or {}).get((team, cle_nom(r["Joueur"])))
     if b:
-        infos += f'<div class="why alerte">{esc("Incertain" if b[1] == "Day-To-Day" else "Blessé / absent")}</div>'
+        infos += f'<div class="alerte">{esc("Incertain" if b[1] == "Day-To-Day" else "Blessé / absent")}</div>'
     if team in gmap:
         sous = versus(team, *gmap[team], extra=r["Pos"])
     else:
         sous = f'<div class="vs">{esc(team)} · {esc(r["Pos"])}</div>'
     st.markdown(
         f'<div class="card team" style="--t:{tcolor(team)}">'
-        f'<div class="row"><div class="who">{avatar(r.get("Photo"), team)}<div>'
-        f'<div class="name">{medal}{esc(r["Joueur"])}{star}</div>{sous}</div></div>'
-        f'<div class="big">{big}<small>{bigsub}</small></div></div>'
-        f'<div class="form">{form}</div>'
-        f'<div class="muted">{pct:.0f}% · {esc(line)} · {esc(note or saison)}</div>{infos}</div>',
+        + bandeau(r.get("Photo"), team, r["Joueur"], sous, f'<div class="big">{big}<small>{bigsub}</small></div>', tag)
+        + f'<div class="corps"><div class="form">{form}</div>'
+        f'<div class="muted"><b>{pct:.0f}%</b> · {esc(line)} · {esc(note or saison)}</div>{infos}</div></div>',
         unsafe_allow_html=True,
     )
 
@@ -1246,12 +1356,9 @@ def ai_card(titre, marche, pcol, kind, r):
     team = r["Équipe"]
     st.markdown(
         f'<div class="card team" style="--t:{tcolor(team)}">'
-        f'<div class="row tete"><span class="chip">{esc(titre)}</span><span class="muted">{esc(marche)}</span></div>'
-        f'<div class="row"><div class="who">{avatar(r["Photo"], team)}'
-        f'<div><div class="name">{esc(r["Joueur"])}</div>{versus(team, r["Adv"], r["home"])}</div></div>'
-        f'{ring(prob)}</div>'
-        f'<div class="why">{esc(reason(r, kind))}</div>'
-        f'<div class="row pied"><span>Cote minimale à jouer</span><b>{100 / prob:.2f}</b></div></div>',
+        + bandeau(r["Photo"], team, r["Joueur"], versus(team, r["Adv"], r["home"], extra=marche), ring(prob), titre)
+        + f'<div class="corps"><div class="muted">{esc(reason(r, kind))}</div>'
+        f'<div class="pied"><span>À jouer seulement si la cote est d\'au moins</span><b>{100 / prob:.2f}</b></div></div></div>',
         unsafe_allow_html=True,
     )
 
@@ -1267,7 +1374,7 @@ def leg_html(r, label, prob, cote=None, etat=None, detail=""):
         droite += f'<br><span class="badge {cls}">{txt}</span>'
     suite = f'<div class="muted">{esc(detail)}</div>' if detail else ""
     return (
-        f'<div class="leg" style="--t:{tcolor(team)}"><div class="who">{avatar(r["Photo"], team, small=True)}'
+        f'<div class="leg" style="--t:{tcolor(team)}"><div class="who">{avatar(r["Photo"], team)}'
         f'<div><div class="name">{esc(r["Joueur"])}</div>{versus(team, r["Adv"], r["home"])}<div class="pari">{esc(label)}</div>{suite}</div></div>'
         f'<div class="odd">{droite}</div></div>'
     )
@@ -1362,7 +1469,7 @@ def combo_options(cands, cible, n_choisi, max_match):
 
 
 def fiabilite():
-    with st.expander("Est-ce que les % sont fiables ?"):
+    with volet("Est-ce que les % sont fiables ?"):
         st.markdown(
             "Comparés aux vrais résultats du 17/11 au 20/12/2026, pour les joueurs les mieux notés :\n\n"
             "| Pari | L'appli annonçait | En vrai |\n|---|---|---|\n"
@@ -1385,9 +1492,9 @@ def combo_page(proj, games):
     mise = c1.number_input("Ta mise (€)", min_value=1.0, max_value=1000.0, value=5.0, step=1.0, key="mise_combo")
     n_txt = c2.selectbox("Nombre de joueurs", ["L'appli choisit", "2", "3", "4", "5", "6", "7", "8"])
 
-    with st.expander("Plus d'options"):
+    with volet("Plus d'options"):
         noms = {"but": "Buteur", "passe": "Passeur", "point": "1+ point"}
-        kinds = st.multiselect("Types de paris autorisés", list(noms), default=list(noms), format_func=noms.get)
+        kinds = st.multiselect("Types de paris autorisés", list(noms), default=list(noms), format_func=noms.get, placeholder="Choisis")
         max_match = st.selectbox(
             "Joueurs maximum par match", [1, 2, 3], index=0 if len(games) >= 4 else 1,
             help="Deux joueurs du même match sont liés : le % affiché est alors moins précis.",
@@ -1448,7 +1555,7 @@ def combo_page(proj, games):
 
 def bet_actions(legs, key, prob, cote_defaut, mise_defaut):
     """Sous chaque pari : liste à recopier sur Winamax, vérif de la cote, bouton pour l'enregistrer."""
-    with st.expander("Jouer ce pari sur Winamax et le suivre"):
+    with volet("Jouer ce pari sur Winamax et le suivre"):
         st.markdown(
             "Winamax ne laisse pas les autres applis remplir ton panier. "
             "Copie la liste (bouton en haut à droite du cadre), ouvre Winamax et ajoute ces paris :"
@@ -1505,11 +1612,11 @@ def je_joue_page(proj):
     titre, texte, col = verdict_cote(p, cote)
     rate = round(100 * (1 - p))
     st.markdown(
-        f'<div class="card team" style="--t:{tcolor(r["Équipe"])}"><div class="row"><div class="who">'
-        f'{avatar(r["Photo"], r["Équipe"])}<div><div class="name">{esc(r["Joueur"])}</div>{versus(r["Équipe"], r["Adv"], r["home"], extra=mk)}</div></div>'
-        f'{ring(100 * p, col)}</div><div class="name" style="margin-top:14px;color:{col}">{titre}</div>'
+        f'<div class="card team" style="--t:{tcolor(r["Équipe"])}">'
+        + bandeau(r["Photo"], r["Équipe"], r["Joueur"], versus(r["Équipe"], r["Adv"], r["home"], extra=mk), ring(100 * p))
+        + f'<div class="corps"><div class="verdict" style="color:{col}">{titre}</div>'
         f'<div class="hint">{texte} À jouer seulement à partir de <b>{mini:.2f}</b>.</div>'
-        f'<div class="why">Même avec une bonne cote, ce pari rate environ {rate} fois sur 100.</div></div>',
+        f'<div class="why">Même avec une bonne cote, ce pari rate environ {rate} fois sur 100.</div></div></div>',
         unsafe_allow_html=True,
     )
     if r["incertain"]:
@@ -1620,7 +1727,7 @@ def etat_direct(leg):
 def direct_page():
     section("En direct", "Se met à jour tout seul toutes les minutes. Laisse la page ouverte.")
     paris = [b for b in load_bets() if b["statut"] == "en cours"]
-    st.markdown("**Tes paris en cours**")
+    st.markdown('<div class="sec2">Tes paris en cours</div>', unsafe_allow_html=True)
     if comptes_actifs() and not connecte():
         st.info("Connecte-toi dans Mon compte pour suivre tes paris ici.")
     elif not paris:
@@ -1647,7 +1754,7 @@ def direct_page():
     except Exception:
         st.warning("Les scores ne répondent pas. Nouvel essai dans une minute.")
         return
-    st.markdown("**Les matchs**")
+    st.markdown('<div class="sec2">Les matchs</div>', unsafe_allow_html=True)
     if not sc.get("games"):
         st.info("Aucun match pour le moment.")
     for g in sorted(sc.get("games", []), key=lambda g: g.get("gameState") not in ("LIVE", "CRIT")):
@@ -1659,19 +1766,18 @@ def direct_page():
         elif etat in ("OFF", "FINAL"):
             quand, badge = "Terminé", "b-end"
         else:
-            quand, badge = f'À {heure_paris(g["startTimeUTC"])}', "b-fut"
-        score = f'{a.get("score", 0)} - {h.get("score", 0)}' if etat in ("LIVE", "CRIT", "OFF", "FINAL") else "-"
+            quand, badge = "À venir", "b-clair"
+        score = f'{a.get("score", 0)} - {h.get("score", 0)}' if etat in ("LIVE", "CRIT", "OFF", "FINAL") else heure_paris(g["startTimeUTC"])
         buts = {}
         for x in g.get("goals", []):
             cle = (x.get("teamAbbrev"), x.get("name", {}).get("default", "?"))
             buts[cle] = buts.get(cle, 0) + 1
         txt = " · ".join(f'{n} ({eq}){f" x{k}" if k > 1 else ""}' for (eq, n), k in buts.items())
         st.markdown(
-            f'<div class="card duel" style="--t:{tcolor(a["abbrev"])};--t2:{tcolor(h["abbrev"])}"><div class="row">'
-            f'<div class="tm"><img src="{logo_url(esc(a["abbrev"]))}" alt=""><span>{esc(a["abbrev"])}</span></div>'
-            f'<div class="mid"><div class="score">{score}</div><div style="margin-top:8px"><span class="badge {badge}">{esc(quand)}</span></div></div>'
-            f'<div class="tm"><img src="{logo_url(esc(h["abbrev"]))}" alt=""><span>{esc(h["abbrev"])}</span></div></div>'
-            + (f'<div class="why">Buteurs : {esc(txt)}</div>' if txt else "") + "</div>",
+            affiche(
+                a["abbrev"], h["abbrev"], f'<div class="gros">{score}</div><span class="badge {badge}">{esc(quand)}</span>',
+                [x.get("name", {}).get("default") or x["abbrev"] for x in (a, h)], bas=f'<div class="muted">Buteurs : {esc(txt)}</div>' if txt else "",
+            ),
             unsafe_allow_html=True,
         )
     st.caption(f"Mis à jour à {datetime.now(PARIS):%H:%M:%S}. Un but peut être annulé par la vidéo : le résultat final est celui de Mes paris.")
@@ -1684,7 +1790,7 @@ def equipes_page(games):
     section("Équipes", "Les chances de victoire de chaque équipe, avec la cote à partir de laquelle ça vaut le coup.")
     a_venir = [g for g in games if g.get("gameState") in ("FUT", "PRE")]
     if not a_venir:
-        st.info("Tous les matchs de ce jour ont commencé ou sont finis. Choisis « Demain » dans « Jour et réglages ».")
+        st.info("Tous les matchs de ce jour ont commencé ou sont finis. Choisis « Demain » en haut de la page.")
         return
     cl = classement()
     if not cl:
@@ -1699,20 +1805,18 @@ def equipes_page(games):
             continue
         calculs[f"{a} @ {h}"] = (g, c)
 
-        def cote_equipe(ab):
+        def bilan_eq(ab):
             x = cl[ab]
-            repos = "<br>a joué hier" if ab in fatigue else ""
-            return (
-                f'<div class="tm"><img src="{logo_url(esc(ab))}" alt=""><span>{esc(ab)}</span>'
-                f'<div class="muted">{x["wins"]} V · {x["losses"] + x["otLosses"]} D{repos}</div></div>'
-            )
+            return f'{x["wins"]} V · {x["losses"] + x["otLosses"]} D' + (" · a joué hier" if ab in fatigue else "")
 
         fav = max((a, h), key=lambda e: c[e]["victoire"])
         st.markdown(
-            f'<div class="card duel" style="--t:{tcolor(a)};--t2:{tcolor(h)}"><div class="row">{cote_equipe(a)}'
-            f'<div class="mid"><div class="time">{100 * c[a]["victoire"]:.0f} - {100 * c[h]["victoire"]:.0f}</div>'
-            f'<div class="muted">% de victoire</div></div>{cote_equipe(h)}</div>'
-            f'<div class="total"><div><b>{100 * c[a]["victoire60"]:.0f}%</b>{esc(a)} en 60 min</div>'
+            affiche(
+                a, h, f'<div class="gros">{heure_paris(g["startTimeUTC"])}</div>',
+                [g[k].get("commonName", {}).get("default") or g[k]["abbrev"] for k in ("awayTeam", "homeTeam")], [bilan_eq(a), bilan_eq(h)],
+                barre_chances(100 * c[a]["victoire"], 100 * c[h]["victoire"]) + '<div class="leg-duo">Chances de victoire, prolongation incluse</div>',
+            )
+            + f'<div class="card suite"><div class="total"><div><b>{100 * c[a]["victoire60"]:.0f}%</b>{esc(a)} en 60 min</div>'
             f'<div><b>{100 * c["nul"]:.0f}%</b>nul à 60 min</div><div><b>{100 * c[h]["victoire60"]:.0f}%</b>{esc(h)} en 60 min</div></div>'
             f'<div class="hint">Favori : {esc(fav)}. À jouer seulement à partir de <b>{SEUIL_VALUE / c[fav]["victoire"]:.2f}</b> '
             f'(prolongation incluse) ou <b>{SEUIL_VALUE / c[fav]["victoire60"]:.2f}</b> (60 min).</div>'
@@ -1735,11 +1839,11 @@ def equipes_page(games):
             p = c[eq][kind]
             titre, texte, col = verdict_cote(p, cote)
             st.markdown(
-                f'<div class="card team" style="--t:{tcolor(eq)}"><div class="row"><div><div class="name">{esc(eq)}</div>'
-                f'<div class="vs">{esc(SLOT[kind][1])}</div></div>{ring(100 * p, col)}</div>'
-                f'<div class="name" style="margin-top:14px;color:{col}">{titre}</div>'
+                f'<div class="card team" style="--t:{tcolor(eq)}">'
+                + bandeau("", eq, eq, f'<div class="vs">{esc(SLOT[kind][1])}</div>', ring(100 * p))
+                + f'<div class="corps"><div class="verdict" style="color:{col}">{titre}</div>'
                 f'<div class="hint">{texte} À jouer seulement à partir de <b>{SEUIL_VALUE / p:.2f}</b>.</div>'
-                f'<div class="why">Même avec une bonne cote, ce pari rate environ {100 * (1 - p):.0f} fois sur 100.</div></div>',
+                f'<div class="why">Même avec une bonne cote, ce pari rate environ {100 * (1 - p):.0f} fois sur 100.</div></div></div>',
                 unsafe_allow_html=True,
             )
             dom = g["homeTeam"]["abbrev"] == eq
@@ -1750,7 +1854,7 @@ def equipes_page(games):
             }
             bet_actions([make_leg(r, kind, p, cote)], f"eq_{g['id']}_{eq}_{kind}_{cote}", p, cote, 1.0)
 
-    with st.expander("Est-ce que ces % sont fiables ?"):
+    with volet("Est-ce que ces % sont fiables ?"):
         st.markdown(
             "Vérifiés sur 499 matchs de cette saison (prolongation incluse) :\n\n"
             "| L'appli donnait le favori | Matchs | Annoncé | En vrai |\n|---|---|---|---|\n"
@@ -1858,7 +1962,7 @@ def ajouter_pari():
     if msg := st.session_state.pop("aj_msg", None):
         st.success(msg)
     legs = st.session_state.setdefault("aj_legs", [])
-    with st.expander("Ajouter un pari déjà fait sur Winamax", expanded=bool(legs)):
+    with volet("Ajouter un pari déjà fait sur Winamax", expanded=bool(legs)):
         matchs = [
             (d, g)
             for d in (today_nhl, today_nhl + timedelta(days=1), today_nhl - timedelta(days=1))
@@ -2012,13 +2116,13 @@ def mes_paris_page():
                             settle_bet(b)
                             save_bets(bets)
                             st.rerun()
-            if st.button("Supprimer ce pari", key=f'del_{b["id"]}'):
+            if st.button("Supprimer ce pari", key=f'del_{b["id"]}', type="tertiary", icon=":material/delete:"):
                 save_bets([x for x in load_bets() if x["id"] != b["id"]])
                 st.rerun()
         if any(l["statut"] == "annulé" for b in bets for l in b["legs"]):
             st.caption("Joueur absent ou match reporté : Winamax compte en général la sélection à cote 1. Vérifie le gain sur Winamax.")
 
-    with st.expander("Sauvegarde"):
+    with volet("Sauvegarde"):
         st.caption(
             "Tes paris sont gardés dans ton compte. Tu peux aussi en télécharger une copie." if comptes_actifs() else
             "Sur un hébergement gratuit (Streamlit Cloud), le fichier des paris peut être effacé quand l'appli redémarre. "
@@ -2049,7 +2153,7 @@ def face_a_face_page(rows, logs, games):
         "Ce que chaque joueur a fait uniquement contre l'équipe d'en face, sur leurs dernières rencontres.",
     )
     if not games:
-        st.info("Aucun match ce jour-là. Change le jour dans « Jour et réglages ».")
+        st.info("Aucun match ce jour-là. Choisis un autre jour en haut de la page.")
         return
     noms = [f'{g["awayTeam"]["abbrev"]} @ {g["homeTeam"]["abbrev"]}' for g in games]
     choix = st.selectbox("Match", noms)
@@ -2076,9 +2180,7 @@ def face_a_face_page(rows, logs, games):
     debut = saison_de(jour) // 10000 - H2H_SAISONS_PASSEES
     for team, opp in ((a, h), (h, a)):
         st.markdown(
-            f'<div class="vs" style="font-size:1.05rem;margin:22px 0 8px"><img src="{logo_url(esc(team))}" alt="" '
-            f'style="width:34px;height:34px"> <b>{esc(team)}</b>&nbsp;contre <img src="{logo_url(esc(opp))}" alt="" '
-            f'style="width:34px;height:34px"> <b>{esc(opp)}</b></div>',
+            f'<div class="sec2"><img src="{logo_url(esc(team))}" alt="">{esc(team)} contre {esc(opp)}<img src="{logo_url(esc(opp))}" alt=""></div>',
             unsafe_allow_html=True,
         )
         items, jamais = [], 0
@@ -2278,11 +2380,10 @@ def comparer_joueurs(j1, j2):
         team = f.get("currentTeamAbbrev")
         sous = versus(team, *gmap[team]) if team in gmap else f'<div class="vs">{esc(team or "Sans équipe")}</div>'
         etat = (blesses() or {}).get((team, cle_nom(j["name"])))
-        alerte = f'<div class="why alerte">{"Incertain" if etat[1] == "Day-To-Day" else "Blessé / absent"}</div>' if etat else ""
+        alerte = f'<div class="alerte">{"Incertain" if etat[1] == "Day-To-Day" else "Blessé / absent"}</div>' if etat else ""
         c.markdown(
-            f'<div class="card team" style="--t:{tcolor(team)}"><div class="who">{avatar(f.get("headshot"), team, small=True) if team else ""}'
-            f'<div><div class="name">{esc(j["name"])}</div>{sous}</div></div>'
-            f'<div class="muted" style="margin-top:8px">Saison {saison_txt(v["season"])}</div>{alerte}</div>',
+            f'<div class="card team" style="--t:{tcolor(team)}">{bandeau(f.get("headshot"), team, j["name"], sous)}'
+            f'<div class="corps"><div class="muted">Saison {saison_txt(v["season"])}</div>{alerte}</div></div>',
             unsafe_allow_html=True,
         )
 
@@ -2323,7 +2424,7 @@ def comparer_joueurs(j1, j2):
         autre = vals[1 - k]
         textes = [None if v is None else fmt.format(v) for v in vals]
         mieux = haut is not None and autre is not None and textes[0] != textes[1] and (vals[k] > autre) == haut
-        style = "color:#5ee79a;font-weight:700" if mieux else ""
+        style = "color:#4fe08f;font-weight:700" if mieux else ""
         return f'<td style="text-align:center;{style}">{textes[k]}{" ◀" if mieux else ""}</td>'
 
     corps = "".join(
@@ -2362,11 +2463,10 @@ def fiche_joueur(nom, pid):
     alerte = ""
     b = (blesses() or {}).get((team, cle_nom(nom)))
     if b:
-        alerte = f'<div class="why alerte">{"Incertain" if b[1] == "Day-To-Day" else "Blessé / absent"}</div>'
-    photo = avatar(p.get("headshot"), team) if team else ""
+        alerte = f'<div class="alerte">{"Incertain" if b[1] == "Day-To-Day" else "Blessé / absent"}</div>'
     st.markdown(
-        f'<div class="card team" style="--t:{tcolor(team)}">'
-        f'<div class="who">{photo}<div><div class="name">{esc(nom)}</div>{sous}</div></div>{alerte}</div>',
+        f'<div class="card team" style="--t:{tcolor(team)}">{bandeau(p.get("headshot"), team, nom, sous)}'
+        + (f'<div class="corps">{alerte}</div>' if alerte else "") + "</div>",
         unsafe_allow_html=True,
     )
     if not saison:
@@ -2416,7 +2516,7 @@ def fiche_joueur(nom, pid):
 
         if team in gmap and en_cours and not gardien:
             opp = gmap[team][0]
-            section(f"Contre {opp}", "Son adversaire du jour choisi dans « Jour et réglages », sur leurs 10 dernières rencontres au maximum.")
+            section(f"Contre {opp}", "Son adversaire du jour choisi en haut de la page, sur leurs 10 dernières rencontres au maximum.")
             h2h, manquants = load_h2h([({"id": pid}, opp)], {pid: log}, saison_de(jour))
             vs = h2h[pid]
             if manquants:
@@ -2561,42 +2661,36 @@ today_nhl = datetime.now(NY).date()
 zone_entete = st.container()
 page = menu()
 # en changeant de page, on cache l'ancienne au lieu de la laisser en gris pendant le chargement
-change = st.session_state.get("_page_vue") not in (None, page)
+# (pas pour En direct, qui se recharge toute seule : elle clignoterait)
+change = st.session_state.get("_page_vue") not in (None, page) and page != "En direct"
 st.session_state["_page_vue"] = page
-st.markdown('<style>[data-testid="stMain"] [data-stale="true"]{display:none}</style>' if change else "<style></style>", unsafe_allow_html=True)
-with st.expander("Jour et réglages"):
-    jour_choix = st.radio("Jour des matchs", ["Hier", "Ce soir", "Demain", "Autre date"], index=1, horizontal=True)
-    if jour_choix == "Autre date":
-        jour = st.date_input("Date (date NHL)", value=today_nhl)
-    else:
-        jour = today_nhl + timedelta(days={"Hier": -1, "Ce soir": 0, "Demain": 1}[jour_choix])
-    top_k = st.slider("Joueurs analysés par équipe", 6, 20, 12, help="Les meilleurs de l'équipe aux points")
-    toutes = st.checkbox("Analyser toutes les équipes (plus lent)", value=False)
-    if (not comptes_actifs() or est_admin()) and st.button("Rafraîchir les données"):
-        st.cache_data.clear()
-        st.rerun()
+st.markdown(
+    f'<style>[class*="st-key-volet_"]:not([class*="st-key-volet_{num_page()}_"]){{display:none}}'
+    + ('[data-testid="stMain"] [data-stale="true"]{display:none}' if change else "")
+    + (".st-key-jour{display:none!important}" if page in SANS_JOUR else "") + "</style>",
+    unsafe_allow_html=True,
+)
+with st.container(key="jour"):
+    jour_choix = nav(["Hier", "Ce soir", "Demain", "Autre date"], "jour_choix", default="Ce soir")
+    with st.popover("Réglages", icon=":material/tune:"):
+        top_k = st.slider("Joueurs analysés par équipe", 6, 20, 12, help="Les meilleurs de l'équipe aux points")
+        toutes = st.checkbox("Analyser toutes les équipes (plus lent)", value=False)
+        if (not comptes_actifs() or est_admin()) and st.button("Rafraîchir les données"):
+            st.cache_data.clear()
+            st.rerun()
+if jour_choix == "Autre date":
+    jour = st.date_input("Date (date NHL)", value=today_nhl)
+else:
+    jour = today_nhl + timedelta(days={"Hier": -1, "Ce soir": 0, "Demain": 1}[jour_choix])
 
 games = games_of_day(jour)
 gmap = games_map(games)
 fatigue = equipes_fatiguees(jour)
 
 
-def affiche(g):
-    a, h = g["awayTeam"], g["homeTeam"]
-    if a.get("score") is not None and h.get("score") is not None:
-        milieu = f'{a["score"]} - {h["score"]}'
-    else:
-        milieu = heure_paris(g["startTimeUTC"])
-    return (
-        f'<span><img src="{logo_url(a["abbrev"])}" alt="">{esc(a["abbrev"])}<b>{milieu}</b>'
-        f'{esc(h["abbrev"])}<img src="{logo_url(h["abbrev"])}" alt=""></span>'
-    )
-
-
 zone_entete.markdown(
-    f'<div class="hero"><div class="row"><div class="t">NHL <em>Paris</em></div>'
-    f'<div class="s">{jour.strftime("%d/%m/%Y")} · {len(games)} match{"s" if len(games) > 1 else ""}</div></div>'
-    f'<div class="strip">{"".join(affiche(g) for g in games)}</div></div>',
+    f'<div class="hero"><span class="ico">sports_hockey</span><div class="t">NHL Paris</div>'
+    f'<div class="s"><b>{jour.strftime("%d/%m/%Y")}</b><br>{len(games)} match{"s" if len(games) > 1 else ""}</div></div>',
     unsafe_allow_html=True,
 )
 controler_acces(page)
@@ -2622,15 +2716,24 @@ def tag_of(team):
 # Page : Matchs
 # ----------------------------------------------------------------------------
 if page == "Matchs du jour":
-    section("Matchs du jour", "Données rafraîchies automatiquement toutes les 10 minutes.")
     if not games:
-        st.info("Aucun match ce jour-là. Change le jour dans « Jour et réglages ».")
-    for i in range(0, len(games), 2):  # par paires : l'ordre des heures est gardé sur téléphone
-        for c, g in zip(st.columns(2), games[i : i + 2]):
+        section("Matchs du jour")
+        st.info("Aucun match ce jour-là. Choisis un autre jour juste au-dessus.")
+    # en grand : le match en direct, sinon le prochain
+    vedette = next((g for g in games if g.get("gameState") in ("LIVE", "CRIT")), None) or next(
+        (g for g in games if g.get("gameState") in ("FUT", "PRE")), None
+    )
+    if vedette:
+        game_card(vedette, grand=True)
+    autres = [g for g in games if g is not vedette]
+    if autres:
+        section("Les autres matchs" if vedette else "Matchs du jour")
+    for i in range(0, len(autres), 2):  # par paires : l'ordre des heures est gardé sur téléphone
+        for c, g in zip(st.columns(2), autres[i : i + 2]):
             with c:
                 game_card(g)
     if games:
-        st.caption("Va dans Classement pour voir qui est en forme, Sélections IA pour les suggestions, ou Combiné pour demander une cote.")
+        st.caption("Heures de Paris. Données rafraîchies toutes les 10 minutes.")
     st.stop()
 
 if page == "Mes paris":
@@ -2654,7 +2757,7 @@ if page == "Résultats IA":
     st.stop()
 
 if not teams:
-    st.info("Aucun match ce jour-là, donc pas de joueurs à analyser. Change le jour ou coche « toutes les équipes ».")
+    st.info("Aucun match ce jour-là, donc pas de joueurs à analyser. Change le jour, ou coche « toutes les équipes » dans Réglages.")
     st.stop()
 
 rows, logs, manquants = load_players(teams, top_k)
@@ -2728,7 +2831,7 @@ if page == "Classement":
 elif page in ("Vérifier une cote", "Sélections IA", "Combiné"):
     a_venir = [g for g in games if g.get("gameState") in ("FUT", "PRE")]
     if not a_venir:
-        st.info("Tous les matchs de ce jour ont commencé ou sont finis. Choisis « Demain » dans « Jour et réglages ».")
+        st.info("Tous les matchs de ce jour ont commencé ou sont finis. Choisis « Demain » en haut de la page.")
         st.stop()
     proj = projections(rows, logs, games_map(a_venir))
     if proj.empty:
@@ -2778,7 +2881,7 @@ elif page in ("Vérifier une cote", "Sélections IA", "Combiné"):
 
     ticket_builder(proj, a_venir)
 
-    with st.expander("Analyse rédigée par Claude"):
+    with volet("Analyse rédigée par Claude"):
         if st.button("Demander à Claude"):
             try:
                 key = os.environ.get("ANTHROPIC_API_KEY") or st.secrets.get("ANTHROPIC_API_KEY", None)
@@ -2901,7 +3004,7 @@ elif page in ("Vérifier une cote", "Sélections IA", "Combiné"):
 else:
     section("Mes joueurs favoris", "Ils sont gardés en mémoire pour la prochaine fois.")
     noms = sorted(r["Joueur"] for r in rows)
-    choix = st.multiselect("Choisis tes joueurs", noms, default=[f for f in favs if f in noms])
+    choix = st.multiselect("Choisis tes joueurs", noms, default=[f for f in favs if f in noms], placeholder="Tape un nom")
     if choix != [f for f in favs if f in noms]:
         save_favs(choix)
         favs = choix
