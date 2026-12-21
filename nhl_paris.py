@@ -1,5 +1,5 @@
 """
-NHL PARIS v9.2 : paris de l'IA à enregistrer, ajout d'un pari déjà fait, direct, équipes, résultats de l'IA, bilan par type, comparateur, recherche de joueur, chargement régulier, je joue ou pas, blessés, gardiens, temps de jeu, % corrigés sur les vrais résultats, face à face, combiné à la cote demandée, suivi de mes paris
+NHL PARIS v10 : comptes et abonnement (éteints tant que les Secrets ne sont pas remplis), paris de l'IA à enregistrer, ajout d'un pari déjà fait, direct, équipes, résultats de l'IA, bilan par type, comparateur, recherche de joueur, chargement régulier, je joue ou pas, blessés, gardiens, temps de jeu, % corrigés sur les vrais résultats, face à face, combiné à la cote demandée, suivi de mes paris
 -----------------------------------------------------
 Installation : pip install streamlit pandas requests anthropic
 Lancement    : streamlit run nhl_paris.py
@@ -726,9 +726,194 @@ def ai_combo(proj, legs=3):
 
 
 # ----------------------------------------------------------------------------
+# Comptes et abonnement. Tout est éteint tant que [auth] et [supabase] ne sont pas dans les Secrets :
+# l'appli marche alors comme avant, avec un seul fichier pour tout le monde.
+# La connexion et les mots de passe sont gérés par le service de connexion, jamais par cette appli.
+# ----------------------------------------------------------------------------
+PAGES_PERSO = ("📒 Mes paris", "⭐ Favoris")
+PAGES_ABONNES = ("🏒 Équipes", "🚦 Je joue ?", "🎯 Paris", "🎰 Combiné")
+
+
+def secret(nom, defaut=None):
+    try:
+        return st.secrets.get(nom, defaut)
+    except Exception:
+        return defaut
+
+
+def comptes_actifs():
+    return bool(secret("auth") and secret("supabase"))
+
+
+def connecte():
+    return comptes_actifs() and bool(st.user.is_logged_in)
+
+
+def base(methode, filtre="", corps=None, prefer=""):
+    """Demande à la base Supabase. La clé secrète reste sur le serveur."""
+    conf = st.secrets["supabase"]
+    entetes = {"apikey": conf["key"], "Content-Type": "application/json", "Prefer": prefer}
+    if conf["key"].startswith("eyJ"):  # ancien format de clé
+        entetes["Authorization"] = f'Bearer {conf["key"]}'
+    r = requests.request(
+        methode, conf["url"].rstrip("/") + "/rest/v1/comptes", params=filtre, json=corps, headers=entetes, timeout=15
+    )
+    r.raise_for_status()
+    return r.json() if r.content else []
+
+
+def base_ou_stop(*args, **kw):
+    """Si la base ne répond pas, on arrête la page : surtout ne pas afficher une liste vide puis l'enregistrer."""
+    try:
+        return base(*args, **kw)
+    except Exception:
+        st.error("Tes données ne sont pas accessibles pour le moment. Rien n'est perdu : recharge la page dans une minute.")
+        st.stop()
+
+
+def moi():
+    return {"id": f"eq.{st.user.sub}"}
+
+
+def mon_compte(frais=False):
+    """Ma ligne dans la base (gardée 60 secondes), ou None si le compte n'est pas encore créé."""
+    garde = st.session_state.get("_compte")
+    if frais or not garde or garde[0] != st.user.sub or time.monotonic() - garde[1] > 60:
+        res = base_ou_stop("GET", {**moi(), "select": "id,email,premium_jusqu,cree_le"})
+        garde = st.session_state["_compte"] = (st.user.sub, time.monotonic(), res[0] if res else None)
+    return garde[2]
+
+
+def lire_mien(colonne):
+    if not connecte():
+        return []
+    res = base_ou_stop("GET", {**moi(), "select": colonne})
+    return (res[0][colonne] or []) if res else []
+
+
+def ecrire_mien(colonne, valeur):
+    if connecte():
+        base_ou_stop("PATCH", moi(), {colonne: valeur}, "return=minimal")
+
+
+def est_admin():
+    chef = str(secret("ADMIN_EMAIL", "")).strip().lower()
+    return connecte() and bool(chef) and st.user.get("email_verified") is True and str(st.user.get("email", "")).lower() == chef
+
+
+def est_abonne():
+    if est_admin():
+        return True
+    c = mon_compte() if connecte() else None
+    return bool(c and c.get("premium_jusqu") and c["premium_jusqu"] >= datetime.now(PARIS).date().isoformat())
+
+
+def bouton_connexion(cle):
+    if st.button("👤 Se connecter ou créer un compte", key=f"login_{cle}", type="primary"):
+        st.login()
+
+
+def controler_acces(page):
+    """À appeler avant d'afficher une page. Arrête la page si la personne n'y a pas droit."""
+    if not comptes_actifs():
+        return
+    if connecte():
+        if st.user.get("email_verified") is not True:
+            section("📧 Vérifie ton e-mail")
+            st.info("Clique sur le lien reçu par e-mail, puis déconnecte-toi et reconnecte-toi ici.")
+            if st.button("Se déconnecter", key="deco_mail"):
+                st.logout()
+            st.stop()
+        if mon_compte() is None:
+            section("👋 Bienvenue", "Une dernière étape avant de créer ton compte.")
+            ok = st.checkbox("J'ai 18 ans ou plus, et j'ai compris que l'appli ne garantit aucun gain.")
+            st.caption("On enregistre ton e-mail, la date d'inscription, tes paris et tes favoris. Tu peux tout effacer dans 👤 Compte.")
+            if st.button("Créer mon compte", type="primary", disabled=not ok):
+                base_ou_stop(
+                    "POST", "", {"id": st.user.sub, "email": str(st.user.email).lower(), "majeur_le": datetime.now(PARIS).isoformat()},
+                    "resolution=ignore-duplicates,return=minimal",
+                )
+                mon_compte(frais=True)
+                st.rerun()
+            st.stop()
+    elif page in PAGES_PERSO:
+        section(page)
+        st.info("Connecte-toi pour garder tes paris et tes favoris : chacun ne voit que les siens.")
+        bouton_connexion("perso")
+        st.stop()
+    if secret("ABONNEMENT", False) is True and page in PAGES_ABONNES and not est_abonne():
+        section("⭐ Réservé aux abonnés")
+        st.info("Cette page fait partie de l'abonnement. Les matchs, le direct, la recherche et les résultats de l'IA restent gratuits.")
+        if not connecte():
+            bouton_connexion("abo")
+        elif secret("LIEN_PAIEMENT"):
+            st.link_button("S'abonner ↗", secret("LIEN_PAIEMENT"))
+            st.caption("Utilise la même adresse e-mail que ton compte. L'accès est ouvert après vérification du paiement.")
+        st.caption("Les paris comportent des risques. Aucun gain n'est garanti. Aide gratuite : 09 74 75 13 13 (Joueurs Info Service).")
+        st.stop()
+
+
+def compte_page():
+    section("👤 Mon compte")
+    if not connecte():
+        st.info("Avec un compte, tes paris et favoris sont gardés, et toi seul les vois.")
+        bouton_connexion("compte")
+        return
+    c = mon_compte(frais=True)
+    st.markdown(f'Connecté avec **{esc(c["email"])}**')
+    if est_admin():
+        st.markdown("⭐ Administrateur")
+    elif secret("ABONNEMENT", False) is True:
+        st.markdown(f'⭐ Abonné jusqu\'au {jour_txt(c["premium_jusqu"])}' if est_abonne() else "Compte gratuit")
+    if st.button("Se déconnecter", key="deco"):
+        st.logout()
+    with st.expander("🗑️ Effacer mes données"):
+        st.warning("Ton e-mail, tes paris et tes favoris seront effacés de l'appli pour toujours. Télécharge d'abord une sauvegarde dans 📒 Mes paris.")
+        sur = st.checkbox("Oui, je veux tout effacer")
+        if st.button("Effacer définitivement", disabled=not sur):
+            base_ou_stop("DELETE", moi(), None, "return=minimal")
+            st.session_state.clear()
+            st.logout()
+    st.caption("Les paris comportent des risques : endettement, dépendance. Aide gratuite : 09 74 75 13 13 (Joueurs Info Service).")
+    if est_admin():
+        admin_page()
+
+
+def admin_page():
+    section("🔧 Administration", "Visible seulement par toi.")
+    tous = base_ou_stop("GET", {"select": "email,premium_jusqu,cree_le", "order": "cree_le.desc", "limit": "1000"})
+    auj = datetime.now(PARIS).date()
+    actifs = sum((x["premium_jusqu"] or "") >= auj.isoformat() for x in tous)
+    tuiles([(len(tous), "comptes"), (actifs, "abonnés actifs")])
+    st.caption("Abonnement " + ("allumé" if secret("ABONNEMENT", False) is True else "éteint : toutes les pages sont gratuites") + ".")
+    mail = st.text_input("E-mail du compte", key="adm_mail").strip().lower()
+    jours = st.number_input("Nombre de jours d'accès", 1, 400, 31, key="adm_jours")
+    c1, c2 = st.columns(2)
+    donner, retirer = c1.button("Donner l'accès"), c2.button("Retirer l'accès")
+    if (donner or retirer) and mail:
+        ligne = next((x for x in tous if x["email"] == mail), None)
+        if not ligne:
+            st.warning("Aucun compte avec cet e-mail. La personne doit d'abord créer son compte.")
+        else:
+            # un abonné qui renouvelle garde ses jours restants
+            debut = max(auj, date.fromisoformat(ligne["premium_jusqu"])) if ligne["premium_jusqu"] else auj
+            fin = (debut + timedelta(days=int(jours))).isoformat() if donner else None
+            base_ou_stop("PATCH", {"email": f"eq.{mail}"}, {"premium_jusqu": fin}, "return=minimal")
+            ligne["premium_jusqu"] = fin
+            st.success(f"{mail} : accès jusqu'au {jour_txt(fin)}." if fin else f"{mail} : accès retiré.")
+    if tous:
+        st.dataframe(
+            pd.DataFrame([{"E-mail": x["email"], "Abonné jusqu'au": x["premium_jusqu"] or "-", "Créé le": x["cree_le"][:10]} for x in tous]),
+            hide_index=True,
+        )
+
+
+# ----------------------------------------------------------------------------
 # Favoris
 # ----------------------------------------------------------------------------
 def load_favs():
+    if comptes_actifs():
+        return lire_mien("favoris")
     try:
         with open(FAV_FILE, encoding="utf-8") as f:
             return json.load(f)
@@ -737,6 +922,8 @@ def load_favs():
 
 
 def save_favs(favs):
+    if comptes_actifs():
+        return ecrire_mien("favoris", favs)
     try:
         with open(FAV_FILE, "w", encoding="utf-8") as f:
             json.dump(favs, f, ensure_ascii=False)
@@ -751,6 +938,8 @@ ICONES = {"gagné": "✅", "perdu": "❌", "annulé": "↩️", "en cours": "⏳
 
 
 def load_bets():
+    if comptes_actifs():
+        return lire_mien("paris")
     try:
         with open(BETS_FILE, encoding="utf-8") as f:
             return json.load(f)
@@ -759,6 +948,8 @@ def load_bets():
 
 
 def save_bets(bets):
+    if comptes_actifs():
+        return ecrire_mien("paris", bets)
     try:
         with open(BETS_FILE, "w", encoding="utf-8") as f:
             json.dump(bets, f, ensure_ascii=False, indent=1)
@@ -1227,7 +1418,9 @@ def bet_actions(legs, key, prob, cote_defaut, mise_defaut):
             st.success(f"Cote au-dessus de la cote juste ({1 / prob:.2f}) : elle paye le risque. Gain si ça passe : {mise * cote:.2f} €.")
         else:
             st.warning(f"Cote sous la cote juste ({1 / prob:.2f}) : elle paye peu pour le risque. Gain si ça passe : {mise * cote:.2f} €.")
-        if st.button("📒 J'ai joué ce pari : l'enregistrer", key=f"bs_{key}", type="primary"):
+        if comptes_actifs() and not connecte():
+            st.info("Pour enregistrer ce pari, connecte-toi dans 👤 Compte.")
+        elif st.button("📒 J'ai joué ce pari : l'enregistrer", key=f"bs_{key}", type="primary"):
             if add_bet(legs, mise, cote):
                 st.success("Enregistré ! Il sera corrigé tout seul à la fin des matchs, dans 📒 Mes paris.")
             else:
@@ -1377,7 +1570,9 @@ def direct_page():
     section("🔴 En direct", "Se met à jour tout seul toutes les minutes. Laisse la page ouverte.")
     paris = [b for b in load_bets() if b["statut"] == "en cours"]
     st.markdown("**Tes paris en cours**")
-    if not paris:
+    if comptes_actifs() and not connecte():
+        st.info("Connecte-toi dans 👤 Compte pour suivre tes paris ici.")
+    elif not paris:
         st.info("Aucun pari en cours. Enregistre un pari avec « J'ai joué ce pari » pour le suivre ici.")
     for b in reversed(paris):
         etats = [etat_direct(l) for l in b["legs"]]
@@ -1774,6 +1969,7 @@ def mes_paris_page():
 
     with st.expander("💾 Sauvegarde"):
         st.caption(
+            "Tes paris sont gardés dans ton compte. Tu peux aussi en télécharger une copie." if comptes_actifs() else
             "Sur un hébergement gratuit (Streamlit Cloud), le fichier des paris peut être effacé quand l'appli redémarre. "
             "Télécharge une sauvegarde de temps en temps."
         )
@@ -2319,7 +2515,7 @@ with st.expander("⚙️ Réglages (jour, équipes…)"):
         jour = today_nhl + timedelta(days={"Hier": -1, "Ce soir": 0, "Demain": 1}[jour_choix])
     top_k = st.slider("Joueurs analysés par équipe", 6, 20, 12, help="Les meilleurs de l'équipe aux points")
     toutes = st.checkbox("Analyser toutes les équipes (plus lent)", value=False)
-    if st.button("🔄 Rafraîchir les données"):
+    if (not comptes_actifs() or est_admin()) and st.button("🔄 Rafraîchir les données"):
         st.cache_data.clear()
         st.rerun()
 
@@ -2341,9 +2537,13 @@ st.markdown(
 
 page = nav(
     ["🏠 Matchs", "🔴 Direct", "🔎 Recherche", "🔥 Joueurs", "🏒 Équipes", "🆚 Face à face", "🚦 Je joue ?", "🎯 Paris", "🎰 Combiné",
-     "🧾 Résultats IA", "📒 Mes paris", "⭐ Favoris"],
+     "🧾 Résultats IA", "📒 Mes paris", "⭐ Favoris"] + (["👤 Compte"] if comptes_actifs() else []),
     "page",
 )
+controler_acces(page)
+if page == "👤 Compte":
+    compte_page()
+    st.stop()
 
 if toutes:
     standings = safe_api("/standings/now", {}).get("standings", [])
