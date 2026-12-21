@@ -1,5 +1,5 @@
 """
-NHL PARIS v6 : face à face, combiné à la cote demandée, suivi de mes paris
+NHL PARIS v7 : % corrigés sur les vrais résultats, face à face, combiné à la cote demandée, suivi de mes paris
 -----------------------------------------------------
 Installation : pip install streamlit pandas requests anthropic
 Lancement    : streamlit run nhl_paris.py
@@ -30,7 +30,13 @@ WINAMAX_URL = "https://www.winamax.fr/paris-sportifs"
 CACHE_TTL = 600  # 10 min
 MARGE_DEFAUT = 0.08  # marge bookmaker utilisée pour estimer une cote
 
-W_L5, W_L10, W_L15, W_SAISON = 0.20, 0.30, 0.20, 0.30
+# Réglages trouvés en comparant les % aux vrais résultats (saison 2026-27, 9 773 cas joueur-match) :
+# la saison passée compte comme 40 matchs, et la forme des 5-10 derniers matchs n'améliore pas les %.
+POIDS_SAISON_PASSEE = 40
+NIVEAU_BUTS = 0.95
+FORCE_ADVERSAIRE = 0.5
+# (marché, % annoncé, % réel) : les 10 % de joueurs les mieux notés, du 17/11 au 20/12/2026 (487 cas chacun)
+FIABILITE = [("⚽ Buteur", 37.7, 36.3), ("🎯 Passeur", 54.9, 55.9), ("⭐ 1+ point", 69.6, 70.2)]
 
 CATS = {
     "⚽ Buteurs": dict(key="goals", thr=1, unit="but", season="S_buts", sname="buts"),
@@ -392,13 +398,28 @@ def stats_for(log, cfg, n):
     }
 
 
-def blended(log, key, season_total, gp):
-    return (
-        W_L5 * avg(log[:5], key)
-        + W_L10 * avg(log[:10], key)
-        + W_L15 * avg(log[:15], key)
-        + W_SAISON * (season_total / max(gp, 1))
-    )
+@st.cache_data(ttl=86400, show_spinner="Chargement de la saison passée…")
+def saison_passee(equipes: tuple, saison):
+    """Totaux de chaque joueur la saison passée. Lève une erreur si l'API échoue (donc rien de faux en mémoire)."""
+    with ThreadPoolExecutor(4) as ex:
+        stats = list(ex.map(lambda e: fetch(f"/club-stats/{e}/{saison}/2").get("skaters", []), equipes))
+    tot = {}
+    for s in (s for liste in stats for s in liste):
+        j = tot.setdefault(s["playerId"], dict(gp=0, goals=0, assists=0, points=0, shots=0))
+        j["gp"] += s.get("gamesPlayed", 0)
+        for k in ("goals", "assists", "points", "shots"):
+            j[k] += s.get(k, 0)
+    return tot
+
+
+def moyenne_groupe(rows, passe, key, defenseur):
+    """Pour les joueurs sans vraie saison passée (débutants) : la moyenne des autres joueurs du même poste."""
+    v = [
+        passe[r["id"]][key] / passe[r["id"]]["gp"]
+        for r in rows
+        if (r["Pos"] == "D") == defenseur and passe.get(r["id"], {}).get("gp", 0) >= 20
+    ]
+    return sum(v) / len(v) if v else None
 
 
 def poisson_at_least(lam, k):
@@ -407,6 +428,15 @@ def poisson_at_least(lam, k):
 
 def projections(rows, logs, gmap):
     ga, ga_avg = goals_against_per_game()
+    y = saison_de(jour) // 10000 - 1
+    try:
+        passe = saison_passee(tuple(sorted(ga)), y * 10000 + y + 1)
+    except Exception:
+        passe = {}
+    if not passe:
+        st.warning("La saison passée n'a pas pu être chargée : les % sont moins fiables. Recharge la page dans une minute.")
+    cles = ("goals", "assists", "points", "shots")
+    groupe = {(k, d): moyenne_groupe(rows, passe, k, d) for k in cles for d in (True, False)}
     out = []
     for r in rows:
         if r["Équipe"] not in gmap:
@@ -415,11 +445,24 @@ def projections(rows, logs, gmap):
         if len(lg) < 5:
             continue
         opp, home = gmap[r["Équipe"]]
-        f = min(1.25, max(0.80, ga.get(opp, ga_avg) / ga_avg)) * (1.03 if home else 0.97)
-        lam_g = blended(lg, "goals", r["S_buts"], r["GP"]) * f
-        lam_a = blended(lg, "assists", r["S_passes"], r["GP"]) * f
-        lam_p = blended(lg, "points", r["S_pts"], r["GP"]) * f
-        lam_s = blended(lg, "shots", r["S_tirs"], r["GP"]) * (1.03 if home else 0.97)
+        dom = 1.03 if home else 0.97
+        # défense adverse, ramenée vers la moyenne (10 matchs fictifs) car peu de matchs trompent
+        n_adv = len(lg)
+        ga_adv = (ga.get(opp, ga_avg) * n_adv + 10 * ga_avg) / (n_adv + 10)
+        f = (ga_adv / ga_avg) ** FORCE_ADVERSAIRE * dom
+        hist = passe.get(r["id"], {})
+
+        def rythme(key):
+            actuel = avg(lg, key)
+            avant = hist[key] / hist["gp"] if hist.get("gp", 0) >= 20 else groupe[(key, r["Pos"] == "D")]
+            if avant is None:
+                return actuel
+            return (actuel * len(lg) + POIDS_SAISON_PASSEE * avant) / (len(lg) + POIDS_SAISON_PASSEE)
+
+        lam_g = NIVEAU_BUTS * rythme("goals") * f
+        lam_a = rythme("assists") * f
+        lam_p = rythme("points") * f
+        lam_s = rythme("shots") * dom
         out.append(
             {
                 "id": r["id"],
@@ -845,6 +888,19 @@ def combo_options(cands, cible, n_choisi, max_match):
     if autres:
         out.append(("Plus de joueurs, paris plus faciles", autres[-1]))
     return out
+
+
+def fiabilite():
+    with st.expander("🔍 Est-ce que les % sont fiables ?"):
+        st.markdown(
+            "Comparés aux vrais résultats du 17/11 au 20/12/2026, pour les joueurs les mieux notés :\n\n"
+            "| Pari | L'appli annonçait | En vrai |\n|---|---|---|\n"
+            + "\n".join(f"| {m} | {a:.0f} % | {v:.0f} % |" for m, a, v in FIABILITE)
+        )
+        st.caption(
+            "Des % justes ne veulent pas dire que tu gagnes : il faut aussi que la cote Winamax soit au-dessus de la cote juste. "
+            "L'appli ne connaît ni les blessés, ni le gardien du soir : vérifie-les avant de jouer."
+        )
 
 
 def combo_page(proj, games):
@@ -1351,9 +1407,11 @@ elif page in ("🎯 Paris", "🎰 Combiné"):
 
     if page == "🎰 Combiné":
         combo_page(proj, a_venir)
+        fiabilite()
         st.stop()
 
-    section("🤖 Les paris de l'IA", "Calculés avec la forme récente, la saison, la défense adverse et le domicile.")
+    section("🤖 Les paris de l'IA", "Calculés avec cette saison, la saison passée, la défense adverse et le domicile.")
+    fiabilite()
     for titre, marche, pcol, kind, color, row in ai_picks(proj):
         ai_card(titre, marche, pcol, kind, color, row)
 
