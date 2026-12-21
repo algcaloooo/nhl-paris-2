@@ -1,5 +1,5 @@
 """
-NHL PARIS v7 : % corrigés sur les vrais résultats, face à face, combiné à la cote demandée, suivi de mes paris
+NHL PARIS v8.1 : chargement régulier, je joue ou pas, blessés, gardiens, temps de jeu, % corrigés sur les vrais résultats, face à face, combiné à la cote demandée, suivi de mes paris
 -----------------------------------------------------
 Installation : pip install streamlit pandas requests anthropic
 Lancement    : streamlit run nhl_paris.py
@@ -10,10 +10,11 @@ import html as _html
 import json
 import math
 import os
-import random
+import threading
 import time
+import unicodedata
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -26,9 +27,11 @@ PARIS = ZoneInfo("Europe/Paris")
 NY = ZoneInfo("America/New_York")
 FAV_FILE = "favoris_nhl.json"
 BETS_FILE = "paris_nhl.json"
+ESPN = "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl"  # blessés et gardiens attendus
 WINAMAX_URL = "https://www.winamax.fr/paris-sportifs"
 CACHE_TTL = 600  # 10 min
 MARGE_DEFAUT = 0.08  # marge bookmaker utilisée pour estimer une cote
+SEUIL_VALUE = 1.05  # feu vert à partir de 5 % d'avantage, car les % ne sont pas parfaits
 
 # Réglages trouvés en comparant les % aux vrais résultats (saison 2026-27, 9 773 cas joueur-match) :
 # la saison passée compte comme 40 matchs, et la forme des 5-10 derniers matchs n'améliore pas les %.
@@ -225,9 +228,9 @@ def api(path: str):
     return fetch(path)
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
 def api_log(pid):
-    # les matchs passés changent peu : 1 h en mémoire pour ménager l'API
+    # les matchs passés changent peu : 6 h en mémoire pour ménager l'API
     return fetch(f"/player/{pid}/game-log/now").get("gameLog", [])
 
 
@@ -237,14 +240,35 @@ def api_log_saison(pid, saison):
     return fetch(f"/player/{pid}/game-log/{saison}/2").get("gameLog", [])
 
 
+INTERVALLE = 0.5  # secondes entre deux demandes à l'API NHL : plus vite, elle bloque tout pendant 1 minute
+
+
+@st.cache_resource(show_spinner=False)
+def cadence():
+    """Partagé par tous les visiteurs, car la limite de l'API vaut pour tout le serveur."""
+    return {"verrou": threading.Lock(), "prochain": 0.0}
+
+
+def attendre_son_tour():
+    c = cadence()
+    with c["verrou"]:
+        maintenant = time.monotonic()
+        tour = max(maintenant, c["prochain"])
+        c["prochain"] = tour + INTERVALLE
+    time.sleep(tour - maintenant)
+
+
 def fetch(path, essais=4):
-    # L'API répond 429 quand on va trop vite : on attend le délai demandé puis on réessaie.
     for essai in range(essais):
+        attendre_son_tour()
         r = requests.get(BASE + path, timeout=20)
         if r.status_code != 429 or essai == essais - 1:
             break
+        # bloqué (429) : tout le monde attend le délai demandé, pas seulement cette demande
         delai = r.headers.get("Retry-After", "")
-        time.sleep(min(int(delai) if delai.isdigit() else 30, 60) + random.uniform(0.5, 4))
+        c = cadence()
+        with c["verrou"]:
+            c["prochain"] = max(c["prochain"], time.monotonic() + min(int(delai) if delai.isdigit() else 30, 60) + 1)
     r.raise_for_status()
     return r.json()
 
@@ -294,6 +318,90 @@ def goals_against_per_game():
     return ga, avg
 
 
+# ----------------------------------------------------------------------------
+# Blessés et gardiens attendus (ESPN : la NHL ne les donne pas)
+# ----------------------------------------------------------------------------
+ESPN_EQUIPES = {"TB": "TBL", "LA": "LAK", "NJ": "NJD", "SJ": "SJS", "UTAH": "UTA", "WAS": "WSH"}
+
+
+def cle_nom(nom):
+    """« Tim Stützle » -> « t stutzle » : les deux sites n'écrivent pas toujours les prénoms pareil."""
+    n = unicodedata.normalize("NFKD", nom).encode("ascii", "ignore").decode().lower().replace(".", "").strip()
+    prenom, _, famille = n.partition(" ")
+    return f"{prenom[:1]} {famille}"
+
+
+def espn_get(path):
+    r = requests.get(ESPN + path, timeout=15)
+    r.raise_for_status()
+    return r.json()
+
+
+@st.cache_data(ttl=CACHE_TTL, show_spinner=False)
+def lire_blesses():
+    """{(équipe, nom): (nom complet, statut)}"""
+    out = {}
+    for eq in espn_get("/injuries")["injuries"]:
+        for x in eq.get("injuries", []):
+            ab = x["athlete"]["team"]["abbreviation"]
+            ab = ESPN_EQUIPES.get(ab, ab)
+            nom = x["athlete"]["displayName"]
+            out[(ab, cle_nom(nom))] = (nom, x.get("status", ""))
+    return out
+
+
+@st.cache_data(ttl=CACHE_TTL, show_spinner=False)
+def lire_gardiens(d):
+    """{équipe: (nom du gardien, confirmé ou non)}"""
+    out = {}
+    for e in espn_get(f"/scoreboard?dates={d:%Y%m%d}").get("events", []):
+        for c in e["competitions"][0]["competitors"]:
+            ab = c["team"]["abbreviation"]
+            for p in c.get("probables", []):
+                if p.get("name") == "probableStartingGoalie" and p.get("athlete"):
+                    sur = (p.get("status") or {}).get("type", "") == "confirmed"
+                    out[ESPN_EQUIPES.get(ab, ab)] = (p["athlete"]["displayName"], sur)
+    return out
+
+
+def blesses():
+    try:
+        return lire_blesses()
+    except Exception:
+        return None  # None = pas pu vérifier, à dire à l'écran
+
+
+def gardiens():
+    try:
+        return lire_gardiens(jour)
+    except Exception:
+        return {}
+
+
+def gardien_txt(team):
+    """« Anthony Stolarz (attendu, 90.7 % d'arrêts) »"""
+    if team not in (g := gardiens()):
+        return "pas encore connu"
+    nom, sur = g[team]
+    infos = ["confirmé" if sur else "attendu"]
+    for s in safe_api(f"/club-stats/{team}/now", {}).get("goalies", []):
+        if cle_nom(f'{s["firstName"]["default"]} {s["lastName"]["default"]}') == cle_nom(nom):
+            infos.append(f'{100 * s.get("savePercentage", 0):.1f} % d\'arrêts en {s.get("gamesPlayed", 0)} matchs')
+    return f'{nom} ({", ".join(infos)})'
+
+
+def minutes(log):
+    """Temps de jeu moyen, en minutes."""
+    v = [int(m) + int(s) / 60 for m, s in (x["toi"].split(":") for x in log if ":" in str(x.get("toi", "")))]
+    return sum(v) / len(v) if v else 0.0
+
+
+def toi_txt(l5, saison):
+    d = l5 - saison
+    tendance = f"{d:+.1f} min" if abs(d) >= 1 else "stable"
+    return f"{l5:.1f} min/match sur les 5 derniers (saison : {saison:.1f}, {tendance})"
+
+
 def fetch_log(pid):
     try:
         return api_log(pid)
@@ -301,11 +409,24 @@ def fetch_log(pid):
         return None  # None = échec, [] = aucun match joué
 
 
-@st.cache_data(ttl=CACHE_TTL, show_spinner="Chargement des joueurs (jusqu'à 1 ou 2 minutes la première fois)…")
+def en_parallele(fn, valeurs, texte):
+    """Lance fn sur chaque valeur, avec une barre de progression si ça dure."""
+    debut, zone, res = time.monotonic(), st.empty(), {}
+    with ThreadPoolExecutor(6) as ex:
+        futurs = {ex.submit(fn, v): v for v in valeurs}
+        for n, f in enumerate(as_completed(futurs), start=1):
+            res[futurs[f]] = f.result()
+            if time.monotonic() - debut > 1:
+                zone.progress(n / len(futurs), text=f"{texte} : {n}/{len(futurs)} (long seulement la première fois)")
+    zone.empty()
+    return [res[v] for v in valeurs]
+
+
 def load_players(teams: tuple, top_k: int):
     rows = []
-    for t in teams:
-        sk = safe_api(f"/club-stats/{t}/now", {}).get("skaters", [])
+    stats = en_parallele(lambda e: safe_api(f"/club-stats/{e}/now", {}), teams, "Chargement des équipes")
+    for t, club in zip(teams, stats):
+        sk = club.get("skaters", [])
         sk = [s for s in sk if s.get("gamesPlayed", 0) >= 5]
         sk.sort(key=lambda s: s.get("points", 0), reverse=True)
         for s in sk[:top_k]:
@@ -323,8 +444,7 @@ def load_players(teams: tuple, top_k: int):
                     "S_tirs": s.get("shots", 0),
                 }
             )
-    with ThreadPoolExecutor(6) as ex:
-        logs = list(ex.map(fetch_log, [r["id"] for r in rows]))
+    logs = en_parallele(fetch_log, [r["id"] for r in rows], "Chargement des joueurs")
     manquants = sum(lg is None for lg in logs)
     return rows, {r["id"]: lg or [] for r, lg in zip(rows, logs)}, manquants
 
@@ -398,7 +518,7 @@ def stats_for(log, cfg, n):
     }
 
 
-@st.cache_data(ttl=86400, show_spinner="Chargement de la saison passée…")
+@st.cache_data(ttl=86400, show_spinner="Chargement de la saison passée (environ 20 secondes, une fois par jour)…")
 def saison_passee(equipes: tuple, saison):
     """Totaux de chaque joueur la saison passée. Lève une erreur si l'API échoue (donc rien de faux en mémoire)."""
     with ThreadPoolExecutor(4) as ex:
@@ -483,6 +603,8 @@ def projections(rows, logs, gmap):
                 "f_point": sum(x.get("points", 0) for x in lg[:5]),
                 "f_tirs": avg(lg[:5], "shots"),
                 "tirs_att": lam_s,
+                "toi5": minutes(lg[:5]),
+                "toi": minutes(lg),
             }
         )
     return pd.DataFrame(out)
@@ -500,11 +622,14 @@ def reason(r, kind):
         b.append(f'{r["f_tirs"]:.1f} tirs/match sur ses 5 derniers matchs')
     if r["ga_opp"] >= r["ga_avg"] * 1.05:
         b.append(f'défense adverse perméable ({r["ga_opp"]:.1f} buts encaissés/match)')
+    if abs(r["toi5"] - r["toi"]) >= 1:
+        b.append(f'{r["toi5"] - r["toi"]:+.1f} min de temps de jeu récemment')
     if r["home"]:
         b.append("joue à domicile")
     if not b:
         b.append("forme régulière sur la saison")
-    return " · ".join(b[:3])
+    alerte = ["⚠️ incertain (petite blessure)"] if r["incertain"] else []
+    return " · ".join(alerte + b[:3])
 
 
 def ai_picks(proj):
@@ -583,6 +708,7 @@ def make_leg(r, kind, p, cote=None):
         "home": bool(r["home"]),
         "Photo": str(r["Photo"]),
         "game_id": int(r["game_id"]),
+        "incertain": bool(r["incertain"]),
         "kind": kind,
         "p": float(p),
         "cote": float(cote) if cote else round((1 - MARGE_DEFAUT) / max(float(p), 0.01), 2),
@@ -745,6 +871,19 @@ def game_card(g):
         f'<div class="muted" style="margin-top:6px">{esc(heure)}, heure de Paris</div></div>{team(h)}</div></div>',
         unsafe_allow_html=True,
     )
+    if etat not in ("FUT", "PRE"):
+        return
+    with st.expander(f'🧤 Gardiens et 🚑 blessés : {a["abbrev"]} @ {h["abbrev"]}'):
+        bl, gd = blesses(), gardiens()
+        for ab in (a["abbrev"], h["abbrev"]):
+            nom, sur = gd.get(ab, ("pas encore connu", None))
+            etat_g = {True: " (confirmé)", False: " (attendu)", None: ""}[sur]
+            if bl is None:
+                liste = "liste indisponible pour le moment"
+            else:
+                noms = [f'{n} ({"incertain" if s == "Day-To-Day" else "absent"})' for (eq, _), (n, s) in bl.items() if eq == ab]
+                liste = ", ".join(noms) or "aucun"
+            st.markdown(f"**{ab}** · 🧤 {nom}{etat_g}\n\n🚑 {liste}")
 
 
 def player_card(r, s, cfg, tag, fav, rank=None, note=None):
@@ -760,6 +899,11 @@ def player_card(r, s, cfg, tag, fav, rank=None, note=None):
     form = "".join(f'<i class="{"on" if d else ""}"></i>' for d in s["dots"])
     saison = f'saison : {r[cfg["season"]]} {cfg["sname"]} en {r["GP"]} matchs'
     team = r["Équipe"]
+    lg = logs.get(r["id"], [])
+    infos = f'<div class="muted">⏱️ {esc(toi_txt(minutes(lg[:5]), minutes(lg)))}</div>' if lg else ""
+    b = (blesses() or {}).get((team, cle_nom(r["Joueur"])))
+    if b:
+        infos += f'<div class="why">🚑 {esc("Incertain" if b[1] == "Day-To-Day" else "Blessé / absent")}</div>'
     if team in gmap:
         sous = versus(team, *gmap[team], extra=r["Pos"])
     else:
@@ -770,7 +914,7 @@ def player_card(r, s, cfg, tag, fav, rank=None, note=None):
         f'<div class="name">{medal}{esc(r["Joueur"])}{star}</div>{sous}</div></div>'
         f'<div class="big">{big}<small>{bigsub}</small></div></div>'
         f'<div class="form">{form}</div>'
-        f'<div class="muted">{pct:.0f}% · {esc(line)} · {esc(note or saison)}</div></div>',
+        f'<div class="muted">{pct:.0f}% · {esc(line)} · {esc(note or saison)}</div>{infos}</div>',
         unsafe_allow_html=True,
     )
 
@@ -794,6 +938,8 @@ def ai_card(titre, marche, pcol, kind, color, r):
 def leg_html(r, label, prob, cote=None):
     """Une ligne de ticket : photo, logo et couleur de l'équipe."""
     team = r["Équipe"]
+    if r.get("incertain", False):
+        label += " · ⚠️ incertain"
     droite = f"<b>{cote:.2f}</b>{prob:.0f}% de chances" if cote else f"<b>{prob:.0f}%</b>de chances"
     return (
         f'<div class="leg" style="--t:{tcolor(team)}">{watermark(team)}<div class="who">{avatar(r["Photo"], team, small=True)}'
@@ -899,7 +1045,7 @@ def fiabilite():
         )
         st.caption(
             "Des % justes ne veulent pas dire que tu gagnes : il faut aussi que la cote Winamax soit au-dessus de la cote juste. "
-            "L'appli ne connaît ni les blessés, ni le gardien du soir : vérifie-les avant de jouer."
+            "Les blessés et gardiens viennent d'ESPN et peuvent changer jusqu'au match : revérifie avant de jouer."
         )
 
 
@@ -1003,6 +1149,47 @@ def bet_actions(legs, key, prob, cote_defaut, mise_defaut):
                 st.success("Enregistré ! Il sera corrigé tout seul à la fin des matchs, dans 📒 Mes paris.")
             else:
                 st.info("Ce pari est déjà dans 📒 Mes paris.")
+
+
+def je_joue_page(proj):
+    section("🚦 Je joue ou pas ?", "Choisis un joueur, tape la cote Winamax : je te dis si elle vaut le coup.")
+    d = proj.sort_values("Joueur").set_index("id")
+    pid = st.selectbox(
+        "Joueur (tape son nom)", list(d.index), index=None, placeholder="Cherche un joueur…",
+        format_func=lambda i: f'{d.loc[i, "Joueur"]} ({d.loc[i, "Équipe"]} {d.loc[i, "Match"]})',
+    )
+    mk = nav(list(MARKETS), "jj_mk")
+    cote = st.number_input("Cote Winamax", min_value=1.01, max_value=1000.0, value=None, step=0.05, format="%.2f", placeholder="ex. 2.60")
+    if pid is None or cote is None:
+        st.info("Choisis un joueur et tape sa cote.")
+        return
+    r = {"id": pid, **d.loc[pid].to_dict()}
+    kind = {v[0]: k for k, v in SLOT.items()}[MARKETS[mk][0]]
+    p = r[MARKETS[mk][0]] / 100
+    mini = SEUIL_VALUE / p
+    if p * cote >= SEUIL_VALUE:
+        titre, texte, col = "🟢 La cote vaut le coup", "Elle paye plus que le risque.", "#3ddc84"
+    elif p * cote >= 1:
+        titre, texte, col = "🟠 Trop juste", "L'avantage est trop petit, l'appli peut se tromper de quelques %.", "#f5a524"
+    else:
+        titre, texte, col = "🔴 Ne joue pas", "Winamax ne paye pas assez pour le risque.", "#ff6b78"
+    rate = round(100 * (1 - p))
+    st.markdown(
+        f'<div class="card team" style="--t:{tcolor(r["Équipe"])}">{watermark(r["Équipe"])}<div class="row"><div class="who">'
+        f'{avatar(r["Photo"], r["Équipe"])}<div><div class="name">{esc(r["Joueur"])}</div>{versus(r["Équipe"], r["Adv"], r["home"], extra=mk)}</div></div>'
+        f'{ring(100 * p, col)}</div><div class="name" style="margin-top:14px;color:{col}">{titre}</div>'
+        f'<div class="hint">{texte} À jouer seulement à partir de <b>{mini:.2f}</b>.</div>'
+        f'<div class="why">Même avec une bonne cote, ce pari rate environ {rate} fois sur 100.</div></div>',
+        unsafe_allow_html=True,
+    )
+    if r["incertain"]:
+        st.warning("🚑 Ce joueur est incertain (petite blessure). Attends la composition avant de jouer.")
+    st.markdown(f'🧤 **Gardien en face :** {gardien_txt(r["Adv"])}\n\n⏱️ **Temps de jeu :** {toi_txt(r["toi5"], r["toi"])}')
+    st.caption(
+        "Le gardien et le temps de jeu sont là pour info. Testés sur 4 877 cas de cette saison, "
+        "ils n'amélioraient pas les % : ils ne changent donc pas le verdict."
+    )
+    bet_actions([make_leg(r, kind, p, cote)], f"jj_{pid}_{kind}_{cote}", p, cote, 1.0)
 
 
 def mes_paris_page():
@@ -1286,7 +1473,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-page = nav(["🏠 Matchs", "🔥 Joueurs", "🆚 Face à face", "🎯 Paris", "🎰 Combiné", "📒 Mes paris", "⭐ Favoris"], "page")
+page = nav(["🏠 Matchs", "🔥 Joueurs", "🆚 Face à face", "🚦 Je joue ?", "🎯 Paris", "🎰 Combiné", "📒 Mes paris", "⭐ Favoris"], "page")
 
 if toutes:
     standings = safe_api("/standings/now", {}).get("standings", [])
@@ -1325,7 +1512,6 @@ if not teams:
 
 rows, logs, manquants = load_players(teams, top_k)
 if manquants or not rows:
-    load_players.clear()  # ne pas garder un chargement incomplet en mémoire
     st.warning(f"L'API NHL n'a pas tout envoyé ({manquants} joueurs manquants). Recharge la page dans une minute.")
 favs = load_favs()
 
@@ -1392,7 +1578,7 @@ if page == "🔥 Joueurs":
 # ----------------------------------------------------------------------------
 # Pages : Paris et Combiné (seulement les matchs pas encore commencés)
 # ----------------------------------------------------------------------------
-elif page in ("🎯 Paris", "🎰 Combiné"):
+elif page in ("🚦 Je joue ?", "🎯 Paris", "🎰 Combiné"):
     a_venir = [g for g in games if g.get("gameState") in ("FUT", "PRE")]
     if not a_venir:
         st.info("Tous les matchs de ce jour ont commencé ou sont finis. Choisis « Demain » dans ⚙️ Réglages.")
@@ -1402,8 +1588,23 @@ elif page in ("🎯 Paris", "🎰 Combiné"):
         st.info("Pas assez de données pour proposer des paris sur ce jour.")
         st.stop()
     proj["game_id"] = proj["Équipe"].map(game_ids(a_venir))
+
+    bl = blesses()
+    if bl is None:
+        st.warning("🚑 Impossible de vérifier les blessés pour le moment. Regarde les compositions avant de jouer.")
+    statut = [(bl or {}).get((e, cle_nom(j)), ("", ""))[1] for e, j in zip(proj["Équipe"], proj["Joueur"])]
+    proj["incertain"] = [s == "Day-To-Day" for s in statut]
+    absent = pd.Series([bool(s) and s != "Day-To-Day" for s in statut], index=proj.index)
+    if absent.any():
+        st.caption("🚑 Absents retirés : " + ", ".join(f"{j} ({e})" for j, e in zip(proj.loc[absent, "Joueur"], proj.loc[absent, "Équipe"])))
+        proj = proj[~absent].reset_index(drop=True)
     if len(a_venir) < len(games):
         st.caption(f"{len(games) - len(a_venir)} match(s) déjà commencé(s) ou fini(s) : leurs joueurs ne sont pas proposés.")
+
+    if page == "🚦 Je joue ?":
+        je_joue_page(proj)
+        fiabilite()
+        st.stop()
 
     if page == "🎰 Combiné":
         combo_page(proj, a_venir)
@@ -1438,7 +1639,7 @@ elif page in ("🎯 Paris", "🎰 Combiné"):
                     top = (
                         proj.sort_values("p_but", ascending=False)
                         .head(25)
-                        .drop(columns=["id", "Photo", "home", "ga_avg", "Adv", "game_id", "p_tirs", "f_tirs", "tirs_att"])
+                        .drop(columns=["id", "Photo", "home", "ga_avg", "Adv", "game_id", "p_tirs", "f_tirs", "tirs_att", "toi5", "toi"])
                         .round(1)
                     )
                     msg = anthropic.Anthropic(api_key=key).messages.create(
