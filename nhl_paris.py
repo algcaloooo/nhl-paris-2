@@ -1,5 +1,5 @@
 """
-NHL PARIS v12 : interface aux couleurs des équipes, comptes et abonnement (éteints tant que les Secrets ne sont pas remplis), paris de l'IA à enregistrer, ajout d'un pari déjà fait, direct, équipes, résultats de l'IA, bilan par type, comparateur, recherche de joueur, chargement régulier, je joue ou pas, blessés, gardiens, temps de jeu, % corrigés sur les vrais résultats, face à face, combiné à la cote demandée, suivi de mes paris
+NHL PARIS v13 : tickets fun, interface aux couleurs des équipes, comptes et abonnement (éteints tant que les Secrets ne sont pas remplis), paris de l'IA à enregistrer, ajout d'un pari déjà fait, direct, équipes, résultats de l'IA, bilan par type, comparateur, recherche de joueur, chargement régulier, je joue ou pas, blessés, gardiens, temps de jeu, % corrigés sur les vrais résultats, face à face, combiné à la cote demandée, suivi de mes paris
 -----------------------------------------------------
 Installation : pip install streamlit pandas requests anthropic
 Lancement    : streamlit run nhl_paris.py
@@ -809,7 +809,7 @@ def ai_combo(proj, legs=3):
 # La connexion et les mots de passe sont gérés par le service de connexion, jamais par cette appli.
 # ----------------------------------------------------------------------------
 PAGES_PERSO = ("Mes paris", "Favoris")
-PAGES_ABONNES = ("Équipes", "Vérifier une cote", "Sélections IA", "Combiné")
+PAGES_ABONNES = ("Équipes", "Vérifier une cote", "Sélections IA", "Combiné", "Tickets fun")
 
 
 def secret(nom, defaut=None):
@@ -1175,13 +1175,14 @@ def nav(options, key, default=None, fmt=str):
 MENU = {
     "Matchs": {"Matchs du jour": "calendar_month", "En direct": "sensors", "Équipes": "shield"},
     "Joueurs": {"Classement": "leaderboard", "Recherche": "search", "Face à face": "compare_arrows", "Favoris": "star"},
-    "Paris": {"Sélections IA": "auto_awesome", "Combiné": "layers", "Vérifier une cote": "fact_check"},
+    "Paris": {"Sélections IA": "auto_awesome", "Combiné": "layers", "Tickets fun": "celebration", "Vérifier une cote": "fact_check"},
     "Suivi": {"Mes paris": "receipt_long", "Résultats IA": "query_stats"},
     "Compte": {"Mon compte": "person"},
 }
 ICONES = {"Matchs": "sports_hockey", "Joueurs": "groups", "Paris": "confirmation_number", "Suivi": "monitoring", "Compte": "account_circle"}
 
 
+COURT = {"Vérifier une cote": "Vérifier", "Sélections IA": "Sélections"}  # noms courts : 4 onglets doivent tenir sur un téléphone
 SANS_JOUR = ("En direct", "Mes paris", "Résultats IA", "Mon compte")  # pages où le choix du jour ne sert pas
 
 
@@ -1194,7 +1195,7 @@ def menu():
     if len(pages) == 1:
         return list(pages)[0]
     with st.container(key="nav2"):
-        return nav(list(pages), f"page_{r}", fmt=lambda x: f":material/{pages[x]}: {x}")
+        return nav(list(pages), f"page_{r}", fmt=lambda x: f":material/{pages[x]}: {COURT.get(x, x)}")
 
 
 def volet(titre, expanded=False):
@@ -1466,6 +1467,127 @@ def combo_options(cands, cible, n_choisi, max_match):
     if autres:
         out.append(("Plus de joueurs, paris plus faciles", autres[-1]))
     return out
+
+
+# ----------------------------------------------------------------------------
+# Tickets fun : une idée par ticket, avec des joueurs que les stats récentes soutiennent
+# ----------------------------------------------------------------------------
+# (ticket, tickets refaits, réussites prévues, tickets passés) du 17/11 au 20/12/2026, avec les seules stats d'avant match
+FIABILITE_FUN = [
+    ("Les joueurs en feu", 30, 9.5, 13), ("Les complices", 31, 7.0, 9), ("Défenses en difficulté", 23, 4.7, 6),
+    ("Doublé de buteurs", 31, 5.9, 3), ("Le grand mélange", 26, 2.6, 2), ("Triplé de buteurs", 30, 1.5, 3),
+    ("Le gros fun", 22, 0.5, 1),
+]
+FUN_MINI = {"but": 25, "passe": 40, "point": 55}  # % minimum d'une sélection : fun, mais réalisable
+
+
+def tickets_fun(proj):
+    """[(titre, idée, [(type, joueur)])], du plus probable au plus fou."""
+    d = proj[~proj["incertain"]]
+    pris, out = set(), []
+
+    def choisir(recette):
+        """recette : [(type, joueurs triés)]. Un joueur par match ; on évite ceux des autres tickets si possible."""
+        legs, matchs = [], set()
+        for kind, cand in recette:
+            libres = [
+                r for r in cand.to_dict("records")
+                if r["game_id"] not in matchs and r[SLOT[kind][0]] >= FUN_MINI[kind] and r["id"] not in {x["id"] for _, x in legs}
+            ]
+            if not libres:
+                return None
+            r = next((x for x in libres if x["id"] not in pris), libres[0])
+            legs.append((kind, r))
+            matchs.add(r["game_id"])
+        return legs
+
+    def ajouter(titre, idee, legs):
+        if legs and len(legs) >= 2:
+            pris.update(r["id"] for _, r in legs)
+            out.append((titre, idee, legs))
+
+    but = d[d["f_but"] >= 2].sort_values("p_but", ascending=False)
+    ajouter("Doublé de buteurs", "Deux buteurs qui ont marqué au moins 2 fois sur leurs 5 derniers matchs.", choisir([("but", but)] * 2))
+
+    feu = d[d["f_point"] >= 5].sort_values(["f_point", "p_point"], ascending=False)
+    ajouter("Les joueurs en feu", "Trois joueurs à au moins 1 point par match en ce moment.", choisir([("point", feu)] * 3))
+
+    # le meilleur duo buteur + passeur d'une même équipe
+    b, p = d[(d["f_but"] >= 1) & (d["p_but"] >= FUN_MINI["but"])], d[(d["f_passe"] >= 2) & (d["p_passe"] >= FUN_MINI["passe"])]
+    duos = [(x, y) for x in b.to_dict("records") for y in p.to_dict("records") if x["Équipe"] == y["Équipe"] and x["id"] != y["id"]]
+    if duos:
+        x, y = max(duos, key=lambda c: (not {c[0]["id"], c[1]["id"]} & pris, c[0]["p_but"] * c[1]["p_passe"]))
+        ajouter("Les complices", "Un buteur et un passeur de la même équipe : l'un peut faire marquer l'autre.", [("but", x), ("passe", y)])
+
+    trous = d[d["ga_opp"] >= d["ga_avg"] * 1.03]
+    ajouter(
+        "Défenses en difficulté", "Trois joueurs face à des équipes qui encaissent plus de buts que la moyenne.",
+        choisir([("but", trous.sort_values("p_but", ascending=False))] + [("point", trous.sort_values("p_point", ascending=False))] * 2),
+    )
+    ajouter("Triplé de buteurs", "Trois buteurs en forme, dans trois matchs différents.", choisir([("but", but)] * 3))
+
+    forme = d[d["f_point"] >= 3]
+    ajouter(
+        "Le grand mélange", "Un buteur, un passeur et deux joueurs à 1+ point, dans quatre matchs différents.",
+        choisir([("but", forme.sort_values("p_but", ascending=False)), ("passe", forme.sort_values("p_passe", ascending=False))]
+                + [("point", forme.sort_values("p_point", ascending=False))] * 2),
+    )
+    ajouter(
+        "Le gros fun", "Deux buteurs, deux passeurs et un joueur à 1+ point, dans cinq matchs différents.",
+        choisir([("but", forme.sort_values("p_but", ascending=False))] * 2 + [("passe", forme.sort_values("p_passe", ascending=False))] * 2
+                + [("point", forme.sort_values("p_point", ascending=False))]),
+    )
+    return sorted(out, key=lambda x: -math.prod(r[SLOT[k][0]] / 100 for k, r in x[2]))
+
+
+def forme_courte(r, kind):
+    col, mot = {"but": ("f_but", "but"), "passe": ("f_passe", "passe"), "point": ("f_point", "point")}[kind]
+    n = int(r[col])
+    pluriel = "s" if n > 1 else ""
+    return f"{n} {mot}{pluriel} en 5 matchs" + (", défense fragile en face" if r["ga_opp"] >= r["ga_avg"] * 1.05 else "")
+
+
+def fun_page(proj):
+    section("Tickets fun", "Des tickets à thème, avec des joueurs en forme selon leurs derniers matchs. C'est pour s'amuser : petite mise conseillée.")
+    # « d'autres tickets » : on écarte les joueurs déjà proposés
+    if st.session_state.get("fun_jour") != jour:
+        st.session_state["fun_jour"], st.session_state["fun_exclus"] = jour, set()
+    exclus = st.session_state["fun_exclus"]
+    tickets = tickets_fun(proj[~proj["id"].isin(exclus)])
+    if exclus and len(tickets) < 2:
+        st.session_state["fun_exclus"] = exclus = set()
+        tickets = tickets_fun(proj)
+        st.caption("Les autres joueurs ne sont pas assez en forme : je reviens aux premiers tickets.")
+    if not tickets:
+        st.info("Pas de ticket réalisable avec les matchs restants : trop peu de joueurs en forme. Essaie « Demain » en haut de la page.")
+        return
+    for i, (titre, idee, choix) in enumerate(tickets):
+        legs = [make_leg(r, k, r[SLOT[k][0]] / 100) for k, r in choix]
+        prob, cote = math.prod(l["p"] for l in legs), math.prod(l["cote"] for l in legs)
+        niveau, cls = ("Jouable", "b-win") if prob >= 0.12 else (("Osé", "b-fut") if prob >= 0.05 else ("Fou", "b-lose"))
+        lignes = "".join(leg_html(l, SLOT[l["kind"]][1], l["p"] * 100, l["cote"], None, forme_courte(r, k)) for l, (k, r) in zip(legs, choix))
+        st.markdown(
+            f'<div class="card combo"><div class="row"><span class="nom">{esc(titre)}</span><span class="badge {cls}">{niveau}</span></div>'
+            f'<div class="muted" style="margin-top:6px">{esc(idee)}</div>{lignes}'
+            f'<div class="total"><div><b>{cote:.2f}</b>cote estimée</div><div class="ok"><b>{fmt_pct(prob)}</b>1 chance sur {1 / prob:.0f}</div>'
+            f'<div><b>{cote:.0f} €</b>pour 1 € misé</div></div></div>',
+            unsafe_allow_html=True,
+        )
+        if len({l["game_id"] for l in legs}) < len(legs):
+            st.caption("Deux joueurs du même match : leurs résultats sont liés, donc la cote Winamax sera sûrement différente de l'estimation.")
+        bet_actions(legs, f"fun_{i}_" + "_".join(f'{l["id"]}{l["kind"]}' for l in legs), prob, cote, 1.0)
+    with volet("Est-ce que ces tickets passent vraiment ?"):
+        n, prevu, ok = (sum(x[i] for x in FIABILITE_FUN) for i in (1, 2, 3))
+        st.markdown(f"Refaits sur 31 soirs, du 17/11 au 20/12/2026 : **{ok} tickets passés sur {n}** ({prevu:.0f} prévus), soit environ 1 sur {n / ok:.0f}.")
+        petit_tableau(["Ticket", "Passés", "Prévus"], [(nom, f"{o}/{k}", f"{p:.1f}".replace(".", ",")) for nom, k, p, o in FIABILITE_FUN])
+        st.caption("Calculé pour les joueurs qui ont vraiment joué. Ça ne dit pas si tu gagnes de l'argent : je n'ai pas les cotes Winamax de ces soirs-là.")
+    if st.button("Proposer d'autres tickets", icon=":material/casino:"):
+        st.session_state["fun_exclus"] = exclus | {r["id"] for _, _, choix in tickets for _, r in choix}
+        st.rerun()
+    st.caption(
+        "Les cotes sont estimées : vérifie-les sur Winamax. Même « Jouable », un ticket perd bien plus souvent qu'il ne gagne. "
+        "Ne mise que ce que tu peux perdre."
+    )
 
 
 def fiabilite():
@@ -2828,7 +2950,7 @@ if page == "Classement":
 # ----------------------------------------------------------------------------
 # Pages : Paris et Combiné (seulement les matchs pas encore commencés)
 # ----------------------------------------------------------------------------
-elif page in ("Vérifier une cote", "Sélections IA", "Combiné"):
+elif page in ("Vérifier une cote", "Sélections IA", "Combiné", "Tickets fun"):
     a_venir = [g for g in games if g.get("gameState") in ("FUT", "PRE")]
     if not a_venir:
         st.info("Tous les matchs de ce jour ont commencé ou sont finis. Choisis « Demain » en haut de la page.")
@@ -2853,6 +2975,11 @@ elif page in ("Vérifier une cote", "Sélections IA", "Combiné"):
 
     if page == "Vérifier une cote":
         je_joue_page(proj)
+        fiabilite()
+        st.stop()
+
+    if page == "Tickets fun":
+        fun_page(proj)
         fiabilite()
         st.stop()
 
